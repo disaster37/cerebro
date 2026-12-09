@@ -353,7 +353,7 @@ const hasUnhealthyShards = computed(() => Boolean(
   data.value && ((data.value.unassigned_shards || 0) > 0 || (data.value.relocating_shards || 0) > 0 || (data.value.initializing_shards || 0) > 0),
 ))
 
-const unhealthyIndices = computed(() => (data.value?.indices || []).filter((i) => !i.closed && i.unhealthy))
+const unhealthyIndices = computed(() => (data.value?.indices || []).filter((i) => i.unhealthy))
 
 const specialLabel = computed(() => {
   const total = data.value?.special_indices || 0
@@ -476,9 +476,10 @@ function focusUnhealthy() {
   indexSortKey.value = 'unhealthy'
   indexSortDir.value = 'desc'
   page.value = 0
-  if (unhealthyIndices.value.some((i) => i.special)) {
-    showSpecial.value = true
-  }
+  const unhealthy = unhealthyIndices.value
+  if (unhealthy.some((i) => i.closed)) showClosed.value = true
+  if (unhealthy.some((i) => i.special)) showSpecial.value = true
+  if (unhealthy.some((i) => i.backing_index)) showBacking.value = true
 }
 
 function filterByDataStream(name?: string) {

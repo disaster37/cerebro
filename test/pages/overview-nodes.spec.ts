@@ -268,6 +268,78 @@ describe('overview shard health', () => {
     expect(wrapper.text()).toContain('write')
   })
 
+  function checkboxByLabel(wrapper: any, label: string) {
+    return wrapper.findAll('input[type="checkbox"]')
+      .find((el: any) => el.element.parentElement?.textContent?.includes(label))
+  }
+
+  it('shows unhealthy closed backing indices when unhealthy-only is enabled', async () => {
+    setConnection()
+    ;(globalThis as any).$fetch.mockResolvedValueOnce({
+      status: 200,
+      body: baseBody([{
+        name: '.ds-logs-app-2026.12.09-000001', closed: true, special: true, backing_index: true,
+        data_stream: 'logs-app', status: 'closed', unhealthy: true,
+        unreplicated: false, unassigned_shard_count: 1, initializing_shard_count: 0, relocating_shard_count: 0,
+        doc_count: 10, deleted_docs: 0, size_in_bytes: 1024, total_size_in_bytes: 1024, aliases: [],
+        num_shards: 1, num_replicas: 1,
+        shards: {
+          unassigned: [{
+            index: '.ds-logs-app-2026.12.09-000001', shard: 0, primary: false, state: 'UNASSIGNED', node: null,
+            unassigned_info: { reason: 'INDEX_CLOSED' },
+          }],
+        },
+      }]),
+    })
+
+    const wrapper = mountPage(OverviewPage)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('.ds-logs-app-2026.12.09-000001')
+
+    await checkboxByLabel(wrapper, 'closed (')!.setValue(true)
+    await checkboxByLabel(wrapper, '.special')!.setValue(true)
+    await checkboxByLabel(wrapper, 'backing (.ds)')!.setValue(true)
+    await checkboxByLabel(wrapper, 'unhealthy only')!.setValue(true)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('.ds-logs-app-2026.12.09-000001')
+    expect(wrapper.findAll('.shard-badge--unassigned').length).toBe(1)
+  })
+
+  it('focuses unhealthy closed backing indices by enabling their filters', async () => {
+    setConnection()
+    ;(globalThis as any).$fetch.mockResolvedValueOnce({
+      status: 200,
+      body: baseBody([{
+        name: '.ds-logs-app-2026.12.09-000001', closed: true, special: true, backing_index: true,
+        data_stream: 'logs-app', status: 'closed', unhealthy: true,
+        unreplicated: false, unassigned_shard_count: 1, initializing_shard_count: 0, relocating_shard_count: 0,
+        doc_count: 10, deleted_docs: 0, size_in_bytes: 1024, total_size_in_bytes: 1024, aliases: [],
+        num_shards: 1, num_replicas: 1,
+        shards: {
+          unassigned: [{
+            index: '.ds-logs-app-2026.12.09-000001', shard: 0, primary: false, state: 'UNASSIGNED', node: null,
+            unassigned_info: { reason: 'INDEX_CLOSED' },
+          }],
+        },
+      }]),
+    })
+
+    const wrapper = mountPage(OverviewPage)
+    await flushPromises()
+
+    const focus = wrapper.findAll('button').find((b) => b.text().includes('Focus unhealthy indices'))
+    expect(focus).toBeTruthy()
+    await focus!.trigger('click')
+    await flushPromises()
+
+    expect((checkboxByLabel(wrapper, 'closed (')!.element as HTMLInputElement).checked).toBe(true)
+    expect((checkboxByLabel(wrapper, '.special')!.element as HTMLInputElement).checked).toBe(true)
+    expect((checkboxByLabel(wrapper, 'backing (.ds)')!.element as HTMLInputElement).checked).toBe(true)
+    expect((checkboxByLabel(wrapper, 'unhealthy only')!.element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.text()).toContain('.ds-logs-app-2026.12.09-000001')
+  })
+
   it('focuses unhealthy indices from the warning banner', async () => {
     setConnection()
     ;(globalThis as any).$fetch.mockResolvedValueOnce({

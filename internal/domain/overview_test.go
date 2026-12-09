@@ -108,6 +108,50 @@ func TestClusterOverviewClosedIndexAndEmptySlices(t *testing.T) {
 	}
 }
 
+func TestClusterOverviewClosedDataStreamBackingIndexKeepsUnhealthyShards(t *testing.T) {
+	state := json.RawMessage(`{
+		"cluster_manager_node": "n1",
+		"routing_table": {"indices": {
+			".ds-logs-test-2026.12.09-000001": {"shards": {
+				"0": [
+					{"index":".ds-logs-test-2026.12.09-000001","shard":0,"primary":true,"state":"STARTED","node":"n1","relocating_node":null},
+					{"index":".ds-logs-test-2026.12.09-000001","shard":0,"primary":false,"state":"UNASSIGNED","node":null,"relocating_node":null,"unassigned_info":{"reason":"INDEX_CLOSED","at":"2026-12-09T08:18:25.682Z","allocation_status":"no_attempt"}}
+				]
+			}}
+		}},
+		"blocks": {"indices": {
+			".ds-logs-test-2026.12.09-000001": {"4": {"description": "index closed", "retryable": false, "levels": ["read", "write"]}}
+		}}
+	}`)
+	dataStreams := json.RawMessage(`{"data_streams":[{"name":"logs-test","status":"YELLOW","generation":1,"indices":[{"index_name":".ds-logs-test-2026.12.09-000001"}]}]}`)
+	body, err := ClusterOverview(state, json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), dataStreams, nil)
+	if err != nil {
+		t.Fatalf("ClusterOverview: %v", err)
+	}
+	var out struct {
+		Indices []OverviewIndex `json:"indices"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(out.Indices) != 1 {
+		t.Fatalf("indices = %d, want 1", len(out.Indices))
+	}
+	idx := out.Indices[0]
+	if !idx.Closed || idx.Status != "closed" {
+		t.Errorf("index = %+v, want closed status", idx)
+	}
+	if !idx.BackingIndex || idx.DataStream != "logs-test" {
+		t.Errorf("index = %+v, want data stream backing index", idx)
+	}
+	if !idx.Unhealthy || idx.UnassignedShardCount != 1 {
+		t.Errorf("index = %+v, want unhealthy with 1 unassigned shard", idx)
+	}
+	if shards := idx.Shards["unassigned"]; len(shards) != 1 || shards[0].UnassignedInfo == nil || shards[0].UnassignedInfo.Reason != "INDEX_CLOSED" {
+		t.Errorf("unassigned shard info = %+v, want INDEX_CLOSED", shards)
+	}
+}
+
 func TestClusterOverviewTransientAllocationWins(t *testing.T) {
 	state := json.RawMessage(`{"master_node":"n1","routing_table":{"indices":{}},"blocks":{}}`)
 	settings := json.RawMessage(`{"persistent":{"cluster":{"routing":{"allocation":{"enable":"all"}}}},"transient":{"cluster":{"routing":{"allocation":{"enable":"none"}}}}}`)

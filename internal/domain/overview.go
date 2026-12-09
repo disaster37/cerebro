@@ -347,12 +347,15 @@ func overviewIndexEntry(name string, shardsRaw json.RawMessage, stats indexStatP
 		status = "yellow"
 	}
 
+	// Closed indices still keep routing entries (their replicas are unassigned
+	// with reason INDEX_CLOSED), so they must remain visible under the
+	// "unhealthy only" filter. Their status stays "closed".
 	entry := OverviewIndex{
 		Name:                   name,
 		Closed:                 closed,
 		Special:                isSpecialIndex(name),
 		Status:                 status,
-		Unhealthy:              !closed && unhealthy,
+		Unhealthy:              unhealthy,
 		Unreplicated:           !closed && numShards > 0 && numReplicas == 0,
 		UnassignedShardCount:   unassigned,
 		InitializingShardCount: initializing,
