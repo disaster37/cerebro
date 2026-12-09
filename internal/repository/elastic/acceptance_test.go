@@ -348,9 +348,13 @@ func runAcceptanceSuite(t *testing.T, url string, wantFlavor elastic.Flavor, wan
 			t.Errorf("data_streams = %+v, want %s", body.DataStreams, dsName)
 		}
 		foundBacking := false
+		writeIndex := ""
 		for _, idx := range body.Indices {
 			if idx.DataStream == dsName {
 				foundBacking = true
+				if idx.IsWriteIndex {
+					writeIndex = idx.Name
+				}
 				if !idx.BackingIndex || !idx.IsWriteIndex || idx.Special {
 					t.Errorf("backing index = %+v, want backing/write/non-special", idx)
 				}
@@ -359,6 +363,9 @@ func runAcceptanceSuite(t *testing.T, url string, wantFlavor elastic.Flavor, wan
 		if !foundBacking {
 			t.Errorf("no backing index for data stream %s in overview", dsName)
 		}
+		if writeIndex == "" {
+			t.Fatal("write backing index not found in overview")
+		}
 
 		rolloverResp, err := dsSvc.Rollover(ctx, domain.CerebroRequest{Target: target, Body: json.RawMessage(`{"name":"` + dsName + `"}`)})
 		if err != nil {
@@ -366,6 +373,43 @@ func runAcceptanceSuite(t *testing.T, url string, wantFlavor elastic.Flavor, wan
 		}
 		if rolloverResp.Status != 200 {
 			t.Fatalf("rollover status = %d: %s", rolloverResp.Status, rolloverResp.Body)
+		}
+
+		// Closed backing indices keep unassigned replica shards. The overview
+		// must still flag them as unhealthy so the UI can surface them when
+		// filtering on unhealthy indices.
+		closeResp, err := client.ExecuteRequest("POST", "/"+writeIndex+"/_close", nil, ctx, target)
+		if err != nil {
+			t.Fatalf("close backing index: %v", err)
+		}
+		if closeResp.Status != 200 {
+			t.Fatalf("close backing index status = %d: %s", closeResp.Status, closeResp.Body)
+		}
+		overviewResp, err = overview.Index(ctx, domain.CerebroRequest{Target: target})
+		if err != nil {
+			t.Fatalf("Overview.Index after closing backing index: %v", err)
+		}
+		if overviewResp.Status != 200 {
+			t.Fatalf("overview after close status = %d: %s", overviewResp.Status, overviewResp.Body)
+		}
+		var closedBody struct {
+			Indices []domain.OverviewIndex `json:"indices"`
+		}
+		if err := json.Unmarshal(overviewResp.Body, &closedBody); err != nil {
+			t.Fatalf("unmarshal overview after close: %v", err)
+		}
+		foundClosed := false
+		for _, idx := range closedBody.Indices {
+			if idx.Name != writeIndex {
+				continue
+			}
+			foundClosed = true
+			if !idx.Closed || !idx.Unhealthy || idx.UnassignedShardCount == 0 {
+				t.Errorf("closed backing index = %+v, want closed/unhealthy with unassigned shards", idx)
+			}
+		}
+		if !foundClosed {
+			t.Errorf("closed backing index %s missing from overview", writeIndex)
 		}
 
 		deleteResp, err := dsSvc.Delete(ctx, domain.CerebroRequest{Target: target, Body: json.RawMessage(`{"name":"` + dsName + `"}`)})
