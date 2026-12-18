@@ -745,3 +745,170 @@ func TestManagerWatchSecretFileSymlinkSwap(t *testing.T) {
 		t.Fatalf("logs leaked the session key: %s", out)
 	}
 }
+
+// TestManagerRestartPending covers the Snapshot.RestartPending contract the
+// exit-75 policy in cmd/cerebro relies on.
+func TestManagerRestartPending(t *testing.T) {
+	const initial = "secret: \"s\"\nbasePath: \"/a\"\ndata:\n  path: /data/a.db\nes:\n  gzip: false\nrest:\n  history:\n    size: 50\nauth:\n  type: \"basic\"\n  settings:\n    username: u\n    password: p\nhosts:\n  - host: \"http://es1:9200\"\n    name: es1\n"
+
+	cases := []struct {
+		name      string
+		content   string
+		want      []string
+		wantFired bool
+	}{
+		{
+			name:      "basePath only",
+			content:   strings.Replace(initial, `basePath: "/a"`, `basePath: "/b"`, 1),
+			want:      []string{"basePath"},
+			wantFired: true,
+		},
+		{
+			name:      "data.path only",
+			content:   strings.Replace(initial, "/data/a.db", "/data/b.db", 1),
+			want:      []string{"data.path"},
+			wantFired: true,
+		},
+		{
+			name:      "auth.type only",
+			content:   strings.Replace(initial, `type: "basic"`, `type: "ldap"`, 1),
+			want:      []string{"auth.type"},
+			wantFired: true,
+		},
+		{
+			name: "several restart-required fields",
+			content: strings.NewReplacer(
+				`basePath: "/a"`, `basePath: "/b"`,
+				"/data/a.db", "/data/b.db",
+			).Replace(initial),
+			want:      []string{"basePath", "data.path"},
+			wantFired: true,
+		},
+		{
+			name: "reloadable-only change leaves RestartPending empty",
+			content: strings.NewReplacer(
+				"gzip: false", "gzip: true",
+				"size: 50", "size: 5",
+			).Replace(initial),
+			wantFired: true,
+		},
+		{
+			name:      "invalid yaml keeps the pending set and skips onReload",
+			content:   "hosts: [\n",
+			want:      nil,
+			wantFired: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "application.yaml")
+			writeConfig(t, path, initial)
+
+			fired := 0
+			log, buf := newTestLogger()
+			mgr, err := NewManager(path, WithLogger(log), WithOnReload(func(_, _ *Snapshot) { fired++ }))
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			if snap := mgr.Snapshot(); len(snap.RestartPending) != 0 {
+				t.Fatalf("RestartPending at startup = %#v, want empty", snap.RestartPending)
+			}
+			if fired != 0 {
+				t.Fatalf("onReload fired %d times at startup, want 0", fired)
+			}
+			before := mgr.Snapshot()
+
+			writeConfig(t, path, tc.content)
+			changed, err := mgr.Reload()
+			if !tc.wantFired {
+				if err == nil || changed {
+					t.Fatalf("Reload = (%t, %v), want (false, error)", changed, err)
+				}
+				if after := mgr.Snapshot(); after != before {
+					t.Fatal("snapshot changed after a failed reload")
+				}
+				if fired != 0 {
+					t.Fatalf("onReload fired %d times on a failed reload, want 0", fired)
+				}
+				// The names-only WARN must not leak values either.
+				if strings.Contains(buf.String(), "/data/a.db") {
+					t.Fatalf("reload failure log leaked a config value: %s", buf.String())
+				}
+				return
+			}
+			if err != nil || !changed {
+				t.Fatalf("Reload = (%t, %v), want (true, nil)", changed, err)
+			}
+			if fired != 1 {
+				t.Fatalf("onReload calls = %d, want 1", fired)
+			}
+
+			snap := mgr.Snapshot()
+			if snap.Generation != before.Generation+1 {
+				t.Fatalf("generation = %d, want %d", snap.Generation, before.Generation+1)
+			}
+			if len(snap.RestartPending) != len(tc.want) {
+				t.Fatalf("RestartPending = %#v, want %#v", snap.RestartPending, tc.want)
+			}
+			for i := range tc.want {
+				if snap.RestartPending[i] != tc.want[i] {
+					t.Fatalf("RestartPending = %#v, want %#v", snap.RestartPending, tc.want)
+				}
+			}
+
+			logs := buf.String()
+			for _, field := range tc.want {
+				if !strings.Contains(logs, field) {
+					t.Fatalf("reload log missing restart-required field name %q: %s", field, logs)
+				}
+			}
+			// Field names only, never values.
+			for _, value := range []string{"/b", "/data/b.db", "ldap", "/data/a.db"} {
+				if strings.Contains(logs, value) {
+					t.Fatalf("reload log leaked the value %q: %s", value, logs)
+				}
+			}
+			if len(tc.want) == 0 && strings.Contains(logs, "non-reloadable") {
+				t.Fatalf("reloadable-only change logged a restart warning: %s", logs)
+			}
+		})
+	}
+}
+
+// TestManagerRestartPendingSurvivesFailedReload pins the sequence the exit-75
+// policy depends on: a restart-required change is applied, a later invalid
+// reload keeps both the snapshot and its pending set untouched.
+func TestManagerRestartPendingSurvivesFailedReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "application.yaml")
+	writeConfig(t, path, configWithHosts("http://es1:9200"))
+
+	fired := 0
+	log, _ := newTestLogger()
+	mgr, err := NewManager(path, WithLogger(log), WithOnReload(func(_, _ *Snapshot) { fired++ }))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	writeConfig(t, path, "secret: \"s\"\nbasePath: \"/cerebro\"\nhosts:\n  - host: \"http://es1:9200\"\n    name: es1\n")
+	if changed, err := mgr.Reload(); err != nil || !changed {
+		t.Fatalf("Reload = (%t, %v), want (true, nil)", changed, err)
+	}
+	pending := mgr.Snapshot()
+	if len(pending.RestartPending) != 1 || pending.RestartPending[0] != "basePath" {
+		t.Fatalf("RestartPending = %#v, want [basePath]", pending.RestartPending)
+	}
+
+	writeConfig(t, path, "hosts: [\n")
+	if changed, err := mgr.Reload(); err == nil || changed {
+		t.Fatalf("Reload = (%t, %v), want (false, error)", changed, err)
+	}
+	if got := mgr.Snapshot(); got != pending {
+		t.Fatal("failed reload replaced the snapshot (or its RestartPending)")
+	}
+	if fired != 1 {
+		t.Fatalf("onReload calls = %d, want 1 (failed reload must not fire it)", fired)
+	}
+}

@@ -19,6 +19,11 @@ spec:
         app: cerebro
         app.kubernetes.io/name: cerebro
     spec:
+      # Explicit for clarity (this is also the Kubernetes default for
+      # Deployments): on a restart-required config change (basePath, data.path,
+      # auth.type) cerebro exits with code 75 after a graceful shutdown, and this
+      # policy restarts the container, which loads the new config at startup.
+      restartPolicy: Always
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

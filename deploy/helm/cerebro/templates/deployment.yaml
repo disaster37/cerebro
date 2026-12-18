@@ -19,18 +19,24 @@ spec:
       {{- include "cerebro.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      # Do NOT add config checksum annotations to the pod template: hot reload
-      # depends on their absence, since such an annotation rolls the pod on
-      # every ConfigMap/Secret edit.
+      # Scoped restart hash over ONLY the restart-required values (basePath,
+      # data.path, auth.type — see cerebro.restartRequiredHash in _helpers.tpl).
+      # `helm upgrade` rolls the pod instantly when exactly these change; edits
+      # to hot-reloadable values (hosts, es.gzip, rest.history.size, secrets)
+      # deliberately do NOT change this hash and propagate via the projected
+      # volume + in-process hot reload instead. Do NOT replace this with a
+      # full-config checksum annotation — that would roll the pod on every
+      # ConfigMap/Secret edit and defeat hot reload.
+      annotations:
+        cerebro.io/restart-required-sha256: {{ include "cerebro.restartRequiredHash" . | quote }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       labels:
         {{- include "cerebro.selectorLabels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.podAnnotations }}
-      annotations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
     spec:
       automountServiceAccountToken: {{ .Values.automountServiceAccountToken }}
       {{- with .Values.imagePullSecrets }}

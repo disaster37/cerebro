@@ -309,3 +309,123 @@ func TestRestartOnlyDiff(t *testing.T) {
 		})
 	}
 }
+
+// TestRestartOnlyDiffNilPrev pins the startup case: no previous snapshot means
+// no restart-required diff, so a process never exits 75 at startup no matter
+// how its configuration differs from a previous run.
+func TestRestartOnlyDiffNilPrev(t *testing.T) {
+	next := &Config{BasePath: "/cerebro", DataPath: "/data/db", Auth: AuthConfig{Type: "ldap"}}
+	if got := restartOnlyDiff(nil, next); len(got) != 0 {
+		t.Fatalf("restartOnlyDiff(nil, next) = %#v, want empty", got)
+	}
+	if got := restartOnlyDiff(next, nil); len(got) != 0 {
+		t.Fatalf("restartOnlyDiff(next, nil) = %#v, want empty", got)
+	}
+}
+
+// TestEnvPrecedencePreventsRestartLoop proves the no-crash-loop argument for
+// the exit-75 policy: when an environment variable overrides a
+// restart-required field, editing that field in the file changes nothing at
+// parse time on the next reload, so no diff (and no exit) is ever computed.
+// With the env var unset the file is authoritative and the edited value
+// produces exactly one diff.
+func TestEnvPrecedencePreventsRestartLoop(t *testing.T) {
+	type field struct {
+		name    string
+		env     string
+		envVal  string
+		fileA   string
+		fileB   string
+		get     func(*Config) string
+		wantKey string
+	}
+	fields := []field{
+		{
+			name:    "basePath",
+			env:     "BASEPATH", // AutomaticEnv + "." -> "_" replacer
+			envVal:  "/from-env",
+			fileA:   "basePath: \"/from-file-a\"\n",
+			fileB:   "basePath: \"/from-file-b\"\n",
+			get:     func(c *Config) string { return c.BasePath },
+			wantKey: "basePath",
+		},
+		{
+			name:    "data.path",
+			env:     "DATA_PATH",
+			envVal:  "/data/from-env.db",
+			fileA:   "data:\n  path: /data/from-file-a.db\n",
+			fileB:   "data:\n  path: /data/from-file-b.db\n",
+			get:     func(c *Config) string { return c.DataPath },
+			wantKey: "data.path",
+		},
+		{
+			name:    "auth.type",
+			env:     "AUTH_TYPE", // explicit BindEnv
+			envVal:  "basic",
+			fileA:   "auth:\n  type: \"ldap\"\n  settings:\n    url: ldap://directory:389\n",
+			fileB:   "auth:\n  type: \"\"\n",
+			get:     func(c *Config) string { return c.Auth.Type },
+			wantKey: "auth.type",
+		},
+	}
+
+	for _, f := range fields {
+		t.Run(f.name+" env override suppresses the diff", func(t *testing.T) {
+			t.Setenv(f.env, f.envVal)
+			dir := t.TempDir()
+			a, _, err := parseConfigBytes([]byte(f.fileA), dir)
+			if err != nil {
+				t.Fatalf("parse A: %v", err)
+			}
+			b, _, err := parseConfigBytes([]byte(f.fileB), dir)
+			if err != nil {
+				t.Fatalf("parse B: %v", err)
+			}
+			if got := f.get(a); got != f.envVal {
+				t.Fatalf("parsed value = %q, want the env value %q", got, f.envVal)
+			}
+			if got := restartOnlyDiff(a, b); len(got) != 0 {
+				t.Fatalf("restartOnlyDiff = %#v, want empty (the file edit is inert)", got)
+			}
+		})
+
+		t.Run(f.name+" file change without env produces one diff", func(t *testing.T) {
+			unsetEnv(t, f.env)
+			dir := t.TempDir()
+			a, _, err := parseConfigBytes([]byte(f.fileA), dir)
+			if err != nil {
+				t.Fatalf("parse A: %v", err)
+			}
+			b, _, err := parseConfigBytes([]byte(f.fileB), dir)
+			if err != nil {
+				t.Fatalf("parse B: %v", err)
+			}
+			got := restartOnlyDiff(a, b)
+			if len(got) != 1 || got[0] != f.wantKey {
+				t.Fatalf("restartOnlyDiff = %#v, want [%s]", got, f.wantKey)
+			}
+			// After the exit-75 restart the edited file is the startup baseline,
+			// so the very same content yields no further diff: no loop.
+			if again := restartOnlyDiff(b, b); len(again) != 0 {
+				t.Fatalf("restartOnlyDiff(b, b) = %#v, want empty", again)
+			}
+		})
+	}
+}
+
+// unsetEnv removes key for the duration of the test and restores the original
+// value afterwards (t.Setenv cannot express "unset").
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	orig, had := os.LookupEnv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("unsetenv %s: %v", key, err)
+	}
+	t.Cleanup(func() {
+		if had {
+			_ = os.Setenv(key, orig)
+			return
+		}
+		_ = os.Unsetenv(key)
+	})
+}

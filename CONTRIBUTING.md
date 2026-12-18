@@ -27,7 +27,7 @@ When filing a bug report, please include:
 
 ## Development setup
 
-Requirements: **Go 1.26** and **Node.js 22**.
+Requirements: **Go 1.27** and **Node.js 22**.
 
 Install frontend dependencies:
 
@@ -89,7 +89,7 @@ gofmt -l .
 golangci-lint run
 ```
 
-`golangci-lint` v2.12.2 is pinned in the Dagger module for reproducible CI runs.
+`golangci-lint` v2.14.0 is pinned in the Dagger module for reproducible CI runs.
 
 ## Pull requests
 

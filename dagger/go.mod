@@ -1,6 +1,6 @@
 module dagger/cerebro
 
-go 1.26.2
+go 1.27
 
 require (
 	dagger.io/dagger v0.20.6-0.20260415192040-7058e9313c72

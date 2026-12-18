@@ -39,6 +39,11 @@ services:
       - /tmp
     security_opt:
       - "no-new-privileges:true"
+    # unless-stopped restarts the container on any exit code, including the
+    # exit code 75 cerebro uses when a reload changes a restart-required field
+    # (basePath, data.path, auth.type). With restart: "no" (or on bare metal)
+    # pass `--restart-on-config-change=false` so cerebro only logs the change
+    # and exposes restartPending at /config/status.
     restart: unless-stopped
     deploy:
       resources:

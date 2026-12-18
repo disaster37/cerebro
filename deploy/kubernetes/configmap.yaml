@@ -18,8 +18,10 @@ data:
     #   hosts[], es.gzip, rest.history.size, auth.settings.*,
     #   secret (via secretFile), auth.settings.password (via password-file),
     #   auth.settings.bind-pw (via bind-pw-file)
-    # Restart-required (`kubectl -n cerebro rollout restart deployment/cerebro`):
-    #   basePath, data.path, auth.type
+    # Restart-required (basePath, data.path, auth.type): cerebro detects these on
+    # reload, exits with code 75, and restartPolicy: Always restarts the pod with
+    # the new config; `kubectl -n cerebro rollout restart deployment/cerebro`
+    # remains the manual fallback when running with --restart-on-config-change=false.
     # Inspect the live state at GET /config/status (restartPending lists fields).
     # Probe/healthcheck paths assume the default basePath: "/".
     secret: ""

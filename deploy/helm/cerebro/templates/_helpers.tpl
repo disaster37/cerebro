@@ -104,3 +104,19 @@ Emits no output on success.
 {{- fail "config.auth.type is set but secret.sessionKey is empty and secret.existingSecret is unset; a session key is required when auth is enabled" -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Scoped hash over ONLY the restart-required config values (basePath, data.path,
+auth.type). Rendered as a pod-template annotation so `helm upgrade` rolls the
+pod instantly when exactly these change — and NOT when hot-reloadable values
+(hosts, es.gzip, rest.history.size, secrets) change, which must propagate via
+the projected volume + in-process hot reload.
+*/}}
+{{- define "cerebro.restartRequiredHash" -}}
+{{- $data := .Values.config.data | default dict -}}
+{{- $r := dict
+      "basePath" (.Values.config.basePath | default "")
+      "dataPath" ($data.path | default "")
+      "authType" (.Values.config.auth.type | default "") -}}
+{{- $r | toYaml | sha256sum -}}
+{{- end -}}

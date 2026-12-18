@@ -105,9 +105,11 @@ persistence:
 #   volume-mounted (secret.mountAsVolume: true, the default), because these
 #   arrive as files referenced by secretFile / password-file / bind-pw-file.
 #
-# Restart-required (`kubectl rollout restart deployment/<release>`):
-#   basePath, data.path, auth.type
-# Check the live state at GET /config/status (restartPending lists the fields).
+# Restart-required: `basePath`, `data.path`, `auth.type`. The pod-template
+#   annotation `cerebro.io/restart-required-sha256` (see templates/_helpers.tpl)
+#   rolls the pod on `helm upgrade` when these change; at runtime the app also
+#   exits with code 75 on such a reload (see --restart-on-config-change), so
+#   restartPolicy: Always restarts it. Check GET /config/status (restartPending).
 config:
   basePath: "/"
   data:

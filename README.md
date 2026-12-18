@@ -11,7 +11,7 @@ This project is not affiliated with or endorsed by the original Cerebro author.
 
 ## Requirements
 
-- **Build time:** Go 1.26 and Node.js 22.
+- **Build time:** Go 1.27 and Node.js 22.
 - **Runtime:** nothing special — a single static binary that serves the bundled UI.
 
 ## Build
@@ -73,6 +73,37 @@ live would be unsafe. On a reload containing such a change Cerebro applies the
 reloadable fields, keeps the last-known-good values for the rest, and logs a
 `WARN` naming the fields that need a restart (never their values). The names
 are also exposed as `restartPending` on `GET /config/status`.
+
+### Restart-required changes (exit code 75)
+
+By default (`--restart-on-config-change`, env `CEREBRO_RESTART_ON_CONFIG_CHANGE`)
+a reload that changes one of `basePath`, `data.path` or `auth.type` also makes
+Cerebro **exit with code 75** (`EX_TEMPFAIL`) after draining in-flight requests,
+so the supervisor restarts the process and the new values are parsed at startup.
+That is what makes restart-required edits self-applying on Kubernetes
+(`restartPolicy: Always`, the Deployment default) and with the shipped compose
+file (`restart: unless-stopped`).
+
+- The change is only applied once it parses and validates: invalid YAML, an
+  unreadable credential file or an invalid `hosts[]` entry keeps the
+  last-known-good configuration and never exits.
+- Startup never exits 75: the snapshot loaded at boot is the baseline, so a
+  restarted process reports no `restartPending` and does not loop.
+- Reloadable-only changes (`hosts`, `es.gzip`, `rest.history.size`, `secret`,
+  `auth.settings.*`) never exit.
+- With `--config-watch=false` nothing reloads without a `SIGHUP`; a restart-only
+  edit then simply applies at the next manual restart (if you do send `SIGHUP`,
+  the same exit policy applies).
+
+Set `--restart-on-config-change=false` when the process must not restart
+itself — bare metal, `restart: "no"`, or a systemd unit that should stay up.
+Cerebro then only logs the `WARN` and exposes `restartPending` on
+`GET /config/status`, and you restart it yourself.
+
+Note that an environment variable always wins over the file: with `AUTH_TYPE`
+(or `BASEPATH` / `DATA_PATH`) set, editing that key in the YAML is inert, so no
+restart-required diff is ever detected and no exit happens. Remove the env var
+to make the file authoritative.
 
 ### Delivering credentials as files
 
@@ -140,7 +171,19 @@ a single file via `subPath`: kubelet does not update `subPath` mounts when a
 ConfigMap or Secret changes. The shipped raw manifest, Helm chart, and operator
 all use a `projected` volume (ConfigMap + Secret) without `subPath` for this
 reason, and no config-checksum pod annotation, which would roll the pod instead.
-Restart-only changes still need:
+
+Restart-only changes are applied without manual intervention:
+
+- **Helm chart:** the pod template carries the `cerebro.io/restart-required-sha256`
+  annotation, a hash over `config.basePath`, `config.data.path` and
+  `config.auth.type` only. `helm upgrade` therefore rolls the pod instantly when
+  exactly those values change, while editing reloadable values (or the Secret)
+  leaves the hash untouched and propagates through hot reload.
+- **Raw manifests and any supervisor:** the app exits with code 75 on such a
+  reload and `restartPolicy: Always` restarts the container, which re-reads the
+  configuration at startup.
+
+When running with `--restart-on-config-change=false`, roll the pod manually:
 
 ```sh
 kubectl rollout restart deployment/cerebro

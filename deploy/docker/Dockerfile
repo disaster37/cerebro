@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # For reproducible production builds, pin an explicit digest:
-# FROM golang:1.26-bookworm@sha256:...
-FROM golang:1.26-bookworm AS go-builder
+# FROM golang:1.27-bookworm@sha256:...
+FROM golang:1.27-bookworm AS go-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

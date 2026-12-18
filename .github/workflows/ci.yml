@@ -36,8 +36,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: azure/setup-helm@v4
       # Pins the hot-reload contract: credentials are projected files, not env,
-      # and nothing in the pod template forces a restart on ConfigMap/Secret
-      # edits (checksum annotation) or breaks volume propagation (subPath).
+      # and the only pod-template annotation is the scoped restart hash over the
+      # restart-required values (basePath, data.path, auth.type) — so reloadable
+      # edits never roll the pod, and nothing breaks volume propagation (subPath).
       - name: Lint and assert rendered manifests
         run: |
           set -euo pipefail
@@ -78,6 +79,37 @@ jobs:
             grep -qE '^\s+subPath:' "$f" \
               && fail "subPath mount found in $f (kubelet does not propagate updates)"
           done
+
+          # Scoped restart hash is present in the pod template.
+          grep -q 'cerebro.io/restart-required-sha256:' /tmp/rendered.yaml \
+            || fail "restart-required hash annotation missing from pod template"
+
+          # Hash is stable across hot-reloadable-only changes (es.gzip, hosts,
+          # secret material) …
+          helm template cerebro deploy/helm/cerebro \
+            --set secret.sessionKey=test-session-key \
+            --set config.auth.type=basic \
+            --set config.auth.settings.username=admin \
+            --set secret.basicAuthPassword=test-password \
+            --set config.es.gzip=false \
+            --set 'config.hosts[0].host=http://es:9200' > /tmp/rendered-hot.yaml
+          h1=$(grep 'cerebro.io/restart-required-sha256:' /tmp/rendered.yaml | awk '{print $2}')
+          h2=$(grep 'cerebro.io/restart-required-sha256:' /tmp/rendered-hot.yaml | awk '{print $2}')
+          [ "$h1" = "$h2" ] || fail "hash changed on reloadable-only edit (es.gzip/hosts): $h1 vs $h2"
+
+          # … and changes for each restart-required field individually.
+          for set in 'config.basePath=/cerebro' 'config.data.path=/data/other.db' 'config.auth.type=ldap'; do
+            helm template cerebro deploy/helm/cerebro \
+              --set secret.sessionKey=test-session-key \
+              --set config.auth.type=basic \
+              --set config.auth.settings.username=admin \
+              --set secret.basicAuthPassword=test-password \
+              --set secret.ldapBindPassword=x \
+              --set "$set" > /tmp/rendered-rr.yaml
+            h3=$(grep 'cerebro.io/restart-required-sha256:' /tmp/rendered-rr.yaml | awk '{print $2}')
+            [ "$h1" != "$h3" ] || fail "hash unchanged after --set $set"
+          done
+
           echo "helm manifest assertions passed"
 
   docker:
