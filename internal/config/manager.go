@@ -120,7 +120,7 @@ func NewManager(path string, opts ...ManagerOption) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", absPath, err)
 	}
-	cfg, err := parseConfigBytes(raw, m.dir)
+	cfg, refs, err := parseConfigBytes(raw, m.dir)
 	if err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", absPath, err)
 	}
@@ -132,17 +132,21 @@ func NewManager(path string, opts ...ManagerOption) (*Manager, error) {
 	m.current.Store(&Snapshot{
 		Config:     cfg,
 		Hosts:      hosts,
-		Digest:     digestConfig(raw, fileRefPaths(cfg, m.dir)),
+		Digest:     digestConfig(raw, refs),
 		Generation: 1,
 		LoadedAt:   time.Now().UTC(),
 	})
 	return m, nil
 }
 
-// digestConfig hashes the config file bytes together with every referenced
-// credential file, length-prefixed, so a Secret-file-only change still yields
-// a new digest and triggers a reload.
-func digestConfig(raw []byte, refs []string) [32]byte {
+// digestConfig hashes the config file bytes together with the exact bytes of
+// every resolved credential file (length-prefixed), so a Secret-file-only
+// change still yields a new digest and triggers a reload. The refs come from
+// the same parse that produced the snapshot's values: hashing bytes from a
+// second, later read of the files would let a kubelet ..data symlink swap
+// land between the reads and pin a digest that matches content the snapshot
+// does not hold — and such a snapshot would never look stale again.
+func digestConfig(raw []byte, refs []fileRef) [32]byte {
 	h := sha256.New()
 	writeChunk := func(chunk []byte) {
 		var length [8]byte
@@ -152,13 +156,8 @@ func digestConfig(raw []byte, refs []string) [32]byte {
 	}
 	writeChunk(raw)
 	for _, ref := range refs {
-		// The path is always hashed; unreadable content is simply omitted (the
-		// parse that follows will fail and keep the last-known-good snapshot,
-		// while the digest stays stable so polling does not re-parse forever).
-		writeChunk([]byte(ref))
-		if content, err := readConfigFile(ref); err == nil {
-			writeChunk(content)
-		}
+		writeChunk([]byte(ref.path))
+		writeChunk(ref.content)
 	}
 	var digest [32]byte
 	copy(digest[:], h.Sum(nil))
@@ -186,18 +185,11 @@ func (m *Manager) Reload() (bool, error) {
 	}
 
 	prev := m.current.Load()
-	// Credential file references come from the last-known-good snapshot: any
-	// change to a reference path itself changes raw and therefore the digest.
-	var refs []string
-	if prev != nil {
-		refs = fileRefPaths(prev.Config, m.dir)
-	}
-	digest := digestConfig(raw, refs)
-	if prev != nil && digest == prev.Digest {
-		return false, nil
-	}
-
-	cfg, err := parseConfigBytes(raw, m.dir)
+	// Parse first, reading every referenced credential file exactly once: the
+	// digest below must be computed from the same bytes that produced cfg, or
+	// a kubelet ..data symlink swap landing between two reads of the same file
+	// could pin a snapshot whose digest matches content it does not hold.
+	cfg, refs, err := parseConfigBytes(raw, m.dir)
 	if err != nil {
 		m.log.WithError(err).WithField("path", m.absPath).Error("configuration reload failed; keeping previous snapshot")
 		return false, err
@@ -207,11 +199,15 @@ func (m *Manager) Reload() (bool, error) {
 		m.log.WithError(err).WithField("path", m.absPath).Error("configuration reload failed; keeping previous snapshot")
 		return false, err
 	}
+	digest := digestConfig(raw, refs)
+	if prev != nil && digest == prev.Digest {
+		return false, nil
+	}
 
 	next := &Snapshot{
 		Config:     cfg,
 		Hosts:      hosts,
-		Digest:     digestConfig(raw, fileRefPaths(cfg, m.dir)),
+		Digest:     digest,
 		Generation: 1,
 		LoadedAt:   time.Now().UTC(),
 	}

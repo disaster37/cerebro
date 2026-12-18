@@ -155,9 +155,9 @@ auth:
 `
 	p := filepath.Join(dir, "application.yaml")
 	writeConfig(t, p, yaml)
-	cfg, err := NewConfig(p)
+	cfg, refs, err := parseConfigBytes([]byte(yaml), dir)
 	if err != nil {
-		t.Fatalf("NewConfig: %v", err)
+		t.Fatalf("parseConfigBytes: %v", err)
 	}
 	if cfg.Secret != "file-secret" {
 		t.Errorf("Secret = %q, want file-secret (trailing newline trimmed)", cfg.Secret)
@@ -168,8 +168,30 @@ auth:
 	if cfg.Auth.Settings.BindPW != "bind-file-pw" {
 		t.Errorf("BindPW = %q, want bind-file-pw", cfg.Auth.Settings.BindPW)
 	}
-	if got := fileRefPaths(cfg, dir); len(got) != 3 {
-		t.Errorf("fileRefPaths = %#v, want 3 resolved paths", got)
+	if len(refs) != 3 {
+		t.Errorf("resolved refs = %#v, want 3 (one per distinct credential file)", refs)
+	}
+}
+
+// Two refs naming the same file must read it once, not twice: the digest
+// covers each resolved file exactly once.
+func TestParseConfigDedupesSharedCredentialFile(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, filepath.Join(dir, "shared-pw"), "shared\n")
+	cfg, refs, err := parseConfigBytes([]byte(`
+secretFile: "shared-pw"
+auth:
+  settings:
+    password-file: "shared-pw"
+`), dir)
+	if err != nil {
+		t.Fatalf("parseConfigBytes: %v", err)
+	}
+	if cfg.Secret != "shared" || cfg.Auth.Settings.Password != "shared" {
+		t.Errorf("Secret = %q, Password = %q, want both shared", cfg.Secret, cfg.Auth.Settings.Password)
+	}
+	if len(refs) != 1 {
+		t.Errorf("refs = %#v, want 1 (shared path read once)", refs)
 	}
 }
 

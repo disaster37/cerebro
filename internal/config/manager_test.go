@@ -610,6 +610,34 @@ func TestManagerConfigStatus(t *testing.T) {
 	}
 }
 
+// An env-guarded file ref is neither read nor digested: the env var is
+// authoritative, so rotating the file must not look like a config change.
+func TestManagerEnvGuardedFileRefExcludedFromDigest(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "application.yaml")
+	keyPath := filepath.Join(dir, "session-key")
+	writeConfig(t, keyPath, "file-secret-one")
+	writeConfig(t, path, "secretFile: \"session-key\"\nhosts:\n  - host: \"http://es1:9200\"\n    name: es1\n")
+
+	t.Setenv("CEREBRO_SECRET", "env-secret")
+	mgr, err := NewManager(path)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if mgr.Secret() != "env-secret" {
+		t.Fatalf("Secret = %q, want env-secret (env must win over the file ref)", mgr.Secret())
+	}
+
+	writeConfig(t, keyPath, "file-secret-two")
+	changed, err := mgr.Reload()
+	if err != nil || changed {
+		t.Fatalf("Reload = (%t, %v), want (false, nil): an env-guarded file ref must not be part of the digest", changed, err)
+	}
+	if mgr.Secret() != "env-secret" {
+		t.Fatalf("Secret = %q, want env-secret", mgr.Secret())
+	}
+}
+
 func TestManagerSecretFileRotation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "application.yaml")

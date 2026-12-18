@@ -87,7 +87,7 @@ func NewConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", absPath, err)
 	}
-	cfg, err := parseConfigBytes(raw, filepath.Dir(absPath))
+	cfg, _, err := parseConfigBytes(raw, filepath.Dir(absPath))
 	if err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", absPath, err)
 	}
@@ -116,12 +116,14 @@ func readConfigFile(path string) ([]byte, error) {
 // parseConfigBytes parses raw YAML into a Config using an isolated viper
 // instance so reloads never share mutable state with the running snapshot.
 // Credential file references are resolved against dir (the config file's
-// directory) so they follow kubelet's ..data symlink swaps.
-func parseConfigBytes(raw []byte, dir string) (*Config, error) {
+// directory) so they follow kubelet's ..data symlink swaps. The returned file
+// refs carry the exact bytes each credential file was read from, so the
+// Manager can digest the same bytes that produced the parsed values.
+func parseConfigBytes(raw []byte, dir string) (*Config, []fileRef, error) {
 	if len(bytes.TrimSpace(raw)) > 0 {
 		var root map[string]any
 		if err := yaml.Unmarshal(raw, &root); err != nil {
-			return nil, fmt.Errorf("config root must be a YAML mapping: %w", err)
+			return nil, nil, fmt.Errorf("config root must be a YAML mapping: %w", err)
 		}
 	}
 
@@ -152,12 +154,12 @@ func parseConfigBytes(raw []byte, dir string) (*Config, error) {
 	}
 	for key, env := range bindings {
 		if err := v.BindEnv(key, env); err != nil {
-			return nil, fmt.Errorf("bind env %s: %w", env, err)
+			return nil, nil, fmt.Errorf("bind env %s: %w", env, err)
 		}
 	}
 
 	if err := v.ReadConfig(bytes.NewReader(raw)); err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
+		return nil, nil, fmt.Errorf("read config: %w", err)
 	}
 
 	cfg := &Config{
@@ -191,21 +193,32 @@ func parseConfigBytes(raw []byte, dir string) (*Config, error) {
 	}
 
 	if err := v.UnmarshalKey("hosts", &cfg.Hosts); err != nil {
-		return nil, fmt.Errorf("unmarshal hosts: %w", err)
+		return nil, nil, fmt.Errorf("unmarshal hosts: %w", err)
 	}
 
-	if err := cfg.resolveCredentialFiles(dir); err != nil {
-		return nil, err
+	refs, err := cfg.resolveCredentialFiles(dir)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	return cfg, nil
+	return cfg, refs, nil
+}
+
+// fileRef is a credential file resolved during parsing: the resolved path
+// and the exact bytes read from it. The Manager digests these bytes so a
+// snapshot's digest always describes the same file contents that produced
+// its values.
+type fileRef struct {
+	path    string
+	content []byte
 }
 
 // resolveCredentialFiles replaces the inline credential values with the
-// contents of their *File counterparts. An env-delivered credential always
-// wins (viper precedence: CLI > env > file), so a file reference is inert when
-// its env var is set.
-func (c *Config) resolveCredentialFiles(dir string) error {
+// contents of their *File counterparts, reading every referenced file at
+// most once. An env-delivered credential always wins (viper precedence:
+// CLI > env > file), so a file reference is inert — and not read at all —
+// when its env var is set.
+func (c *Config) resolveCredentialFiles(dir string) ([]fileRef, error) {
 	refs := []struct {
 		file, guardEnv string
 		dst            *string
@@ -214,47 +227,27 @@ func (c *Config) resolveCredentialFiles(dir string) error {
 		{c.Auth.Settings.PasswordFile, "BASIC_AUTH_PWD", &c.Auth.Settings.Password},
 		{c.Auth.Settings.BindPWFile, "LDAP_BIND_PWD", &c.Auth.Settings.BindPW},
 	}
+	resolved := make([]fileRef, 0, len(refs))
+	seen := make(map[string][]byte, len(refs))
 	for _, ref := range refs {
 		if ref.file == "" || envSet(ref.guardEnv) {
 			continue
 		}
 		full := resolvePath(dir, ref.file)
-		content, err := readConfigFile(full)
-		if err != nil {
-			return fmt.Errorf("read credential file %s: %w", full, err)
+		content, ok := seen[full]
+		if !ok {
+			var err error
+			content, err = readConfigFile(full)
+			if err != nil {
+				return nil, fmt.Errorf("read credential file %s: %w", full, err)
+			}
+			seen[full] = content
+			resolved = append(resolved, fileRef{path: full, content: content})
 		}
 		// Trailing newline is an editor/echo artifact, not part of the secret.
 		*ref.dst = strings.TrimRight(string(content), "\r\n")
 	}
-	return nil
-}
-
-// fileRefPaths returns the resolved credential file reference paths so the
-// Manager can include their contents in the configuration digest (a
-// Secret-file-only rotation must still trigger a reload).
-func fileRefPaths(cfg *Config, dir string) []string {
-	if cfg == nil {
-		return nil
-	}
-	candidates := []string{
-		cfg.SecretFile,
-		cfg.Auth.Settings.PasswordFile,
-		cfg.Auth.Settings.BindPWFile,
-	}
-	paths := make([]string, 0, len(candidates))
-	seen := make(map[string]struct{}, len(candidates))
-	for _, p := range candidates {
-		if p == "" {
-			continue
-		}
-		full := resolvePath(dir, p)
-		if _, ok := seen[full]; ok {
-			continue
-		}
-		seen[full] = struct{}{}
-		paths = append(paths, full)
-	}
-	return paths
+	return resolved, nil
 }
 
 // resolvePath resolves p against dir, leaving absolute paths untouched.
