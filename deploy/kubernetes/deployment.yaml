@@ -34,24 +34,28 @@ spec:
           ports:
             - name: http
               containerPort: 9000
-          env:
-            - name: CEREBRO_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: cerebro-secret
-                  key: session-key
-            # Uncomment when auth.type == basic:
-            # - name: BASIC_AUTH_PWD
-            #   valueFrom:
-            #     secretKeyRef:
-            #       name: cerebro-secret
-            #       key: basic-auth-password
-            # Uncomment when auth.type == ldap:
-            # - name: LDAP_BIND_PWD
-            #   valueFrom:
-            #     secretKeyRef:
-            #       name: cerebro-secret
-            #       key: ldap-bind-password
+          # Credentials are NOT injected as env vars: env is part of the pod
+          # spec, so a Secret edit would roll the pod. Instead the Secret is
+          # projected into /opt/cerebro/conf and read through secretFile /
+          # auth.settings.password-file / auth.settings.bind-pw-file (see
+          # configmap.yaml), so Secret edits hot-reload like ConfigMap edits.
+          # To fall back to env delivery, replace the projected `secret` source
+          # below with env entries:
+          #   - name: CEREBRO_SECRET
+          #     valueFrom:
+          #       secretKeyRef:
+          #         name: cerebro-secret
+          #         key: session-key
+          #   - name: BASIC_AUTH_PWD          # auth.type == basic
+          #     valueFrom:
+          #       secretKeyRef:
+          #         name: cerebro-secret
+          #         key: basic-auth-password
+          #   - name: LDAP_BIND_PWD           # auth.type == ldap
+          #     valueFrom:
+          #       secretKeyRef:
+          #         name: cerebro-secret
+          #         key: ldap-bind-password
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -90,14 +94,18 @@ spec:
       volumes:
         - name: config
           # Projected volume mounted without subPath: kubelet atomically swaps
-          # the ..data symlink when cerebro-config changes (eventual propagation,
-          # typically 10-90s). Cerebro watches /opt/cerebro/conf and hot-reloads
-          # `hosts` without restarting the pod. Do NOT add subPath on volumeMounts.
+          # the ..data symlink when cerebro-config or cerebro-secret changes
+          # (eventual propagation, typically 10-90s). Cerebro watches
+          # /opt/cerebro/conf and hot-reloads every reloadable setting without
+          # restarting the pod. NEVER add a subPath mount here.
           projected:
             defaultMode: 420
             sources:
               - configMap:
                   name: cerebro-config
+              # Session key / auth passwords, read through the *File keys.
+              - secret:
+                  name: cerebro-secret
         - name: data
           persistentVolumeClaim:
             claimName: cerebro-data

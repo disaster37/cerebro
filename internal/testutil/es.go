@@ -66,5 +66,5 @@ func WaitForEndpoint(ctx context.Context, url string, timeout time.Duration) err
 
 // NewAcceptanceClient builds the production dual-client router (gzip off).
 func NewAcceptanceClient() (domain.ElasticClient, error) {
-	return elastic.NewMultiClient(false)
+	return elastic.NewMultiClient(func() bool { return false })
 }

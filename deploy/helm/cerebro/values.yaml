@@ -96,11 +96,18 @@ persistence:
   size: 1Gi
   annotations: {}
 
-# Rendered verbatim into the ConfigMap application.yaml. `hosts` changes
-# propagate automatically within ~10-90 s (kubelet volume sync) and are
-# hot-reloaded by Cerebro without a pod restart. Changes to restart-only
-# settings (secret, basePath, data.path, rest.history.size, es.gzip, auth.*)
-# require `kubectl rollout restart deployment/<release>`.
+# Rendered verbatim into the ConfigMap application.yaml.
+#
+# Hot-reloadable without a pod restart (~10-90 s kubelet volume sync, plus the
+# content-hash polling fallback):
+#   hosts[], es.gzip, rest.history.size, auth.settings.*
+#   secret / auth.settings.password / auth.settings.bind-pw — only when
+#   volume-mounted (secret.mountAsVolume: true, the default), because these
+#   arrive as files referenced by secretFile / password-file / bind-pw-file.
+#
+# Restart-required (`kubectl rollout restart deployment/<release>`):
+#   basePath, data.path, auth.type
+# Check the live state at GET /config/status (restartPending lists the fields).
 config:
   basePath: "/"
   data:
@@ -129,13 +136,21 @@ config:
     #   name: "My cluster"
 
 configWatch:
-  # Hot-reload `config.hosts` when the mounted ConfigMap updates (~10-90s kubelet propagation).
+  # Hot-reloads hosts, es.gzip, rest.history.size and volume-mounted
+  # secret/auth.settings when the mounted ConfigMap/Secret updates
+  # (~10-90s kubelet propagation).
   enabled: true
   # Content-hash polling fallback interval ("0s" disables polling and relies only on inotify).
   interval: "30s"
 
 secret:
   existingSecret: ""       # use your own Secret (keys: session-key, basic-auth-password, ldap-bind-password)
+  # Project the Secret into /opt/cerebro/conf and reference it through the
+  # *File config keys, so Secret edits hot-reload without a pod restart.
+  # Set false to keep env delivery (CEREBRO_SECRET / BASIC_AUTH_PWD /
+  # LDAP_BIND_PWD): Secret edits then roll the pod, since env is part of the
+  # pod spec.
+  mountAsVolume: true
   sessionKey: ""           # REQUIRED when config.auth.type != "" (template fails otherwise)
   basicAuthPassword: ""    # used when config.auth.type == basic
   ldapBindPassword: ""     # used when config.auth.type == ldap

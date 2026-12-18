@@ -34,8 +34,9 @@ type MultiClient struct {
 }
 
 // NewMultiClient builds both engines over ONE shared targetTransport.
-// gzip follows the es.gzip config (Accept-Encoding policy, base plan §3.4).
-func NewMultiClient(gzip bool) (*MultiClient, error) {
+// gzip is a provider (pass e.g. (*config.Manager).ESGzip) so the es.gzip
+// setting hot-reloads: it is consulted per request.
+func NewMultiClient(gzip func() bool) (*MultiClient, error) {
 	tt := newTargetTransport(&http.Client{Timeout: 30 * time.Second}, gzip)
 
 	es, err := elasticsearch.NewClient(elasticsearch.Config{ //nolint:staticcheck // SA1019: deprecated in v9 but fully supported; functional-options migration is out of scope

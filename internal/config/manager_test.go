@@ -43,6 +43,9 @@ func newTestLogger() (*logrus.Logger, *syncBuffer) {
 
 func writeConfig(t *testing.T, path, content string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -179,10 +182,14 @@ func TestManagerReloadTable(t *testing.T) {
 			t.Fatalf("first Reload = (%t, %v)", changed, err)
 		}
 		first := buf.String()
-		for _, field := range []string{"basePath", "es.gzip"} {
+		for _, field := range []string{"basePath"} {
 			if !strings.Contains(first, field) {
 				t.Fatalf("first reload log missing %q: %s", field, first)
 			}
+		}
+		// es.gzip is reloadable now: it must not be reported as restart-only.
+		if strings.Contains(first, "es.gzip") {
+			t.Fatalf("reloadable es.gzip reported as restart-only: %s", first)
 		}
 
 		writeConfig(t, path, "secret: \"s\"\nbasePath: \"/b\"\nes:\n  gzip: true\nhosts:\n  - host: \"http://es1:9200\"\n    name: es1\n  - host: \"http://es2:9200\"\n    name: es2\n  - host: \"http://es3:9200\"\n    name: es3\n")
@@ -262,9 +269,14 @@ hosts:
 	}
 
 	out := buf.String()
+	// The rotation warning must be emitted, naming no value.
+	if !strings.Contains(out, "session signing key changed") {
+		t.Fatalf("expected session-key rotation warning, got %s", out)
+	}
 	for _, secret := range []string{
 		"super-secret", "basic-password", "bind-password", "host-password",
 		"host-user", "inlinepass", "inlineuser", "super-secret-2",
+		"basic-password-2", "bind-password-2", "super-secret-3",
 	} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("logs leaked %q: %s", secret, out)
@@ -307,8 +319,8 @@ func TestManagerWatchKubernetesSymlinkSwap(t *testing.T) {
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "application.yaml")
-	writeTimestamped(t, dir, "..2026_11_24_01", configWithHosts("http://es1:9200"))
-	linkTimestamped(t, dir, "..2026_11_24_01")
+	writeTimestamped(t, dir, "..2026_11_24_01", map[string]string{"application.yaml": configWithHosts("http://es1:9200")})
+	linkTimestamped(t, dir, "..2026_11_24_01", "application.yaml")
 
 	mgr, err := NewManager(path, WithDebounce(50*time.Millisecond), WithPollInterval(0))
 	if err != nil {
@@ -320,12 +332,16 @@ func TestManagerWatchKubernetesSymlinkSwap(t *testing.T) {
 	defer func() { _ = mgr.Close() }()
 	time.Sleep(150 * time.Millisecond)
 
-	swapTimestamped(t, dir, "..2026_11_24_02", configWithHosts("http://es1:9200", "http://es2:9200"), "..2026_11_24_01")
+	swapTimestamped(t, dir, "..2026_11_24_02", map[string]string{
+		"application.yaml": configWithHosts("http://es1:9200", "http://es2:9200"),
+	}, "..2026_11_24_01")
 	if !waitFor(t, 2*time.Second, func() bool { return len(mgr.GetHostNames()) == 2 }) {
 		t.Fatalf("swap #1 not picked up: %#v", mgr.GetHostNames())
 	}
 
-	swapTimestamped(t, dir, "..2026_11_24_03", configWithHosts("http://es3:9200"), "..2026_11_24_02")
+	swapTimestamped(t, dir, "..2026_11_24_03", map[string]string{
+		"application.yaml": configWithHosts("http://es3:9200"),
+	}, "..2026_11_24_02")
 	if !waitFor(t, 2*time.Second, func() bool {
 		names := mgr.GetHostNames()
 		return len(names) == 1 && names[0] == "es1"
@@ -343,28 +359,36 @@ func probeFSNotify(dir string) error {
 	return probe.Add(dir)
 }
 
-func writeTimestamped(t *testing.T, dir, name, content string) {
+// writeTimestamped writes a kubelet-style timestamped directory holding the
+// projected files (application.yaml plus any volume-mounted Secret file).
+func writeTimestamped(t *testing.T, dir, name string, files map[string]string) {
 	t.Helper()
 	sub := filepath.Join(dir, name)
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", sub, err)
 	}
-	writeConfig(t, filepath.Join(sub, "application.yaml"), content)
+	for file, content := range files {
+		writeConfig(t, filepath.Join(sub, file), content)
+	}
 }
 
-func linkTimestamped(t *testing.T, dir, target string) {
+// linkTimestamped creates the ..data symlink plus one symlink per projected
+// file, mirroring kubelet's AtomicWriter layout.
+func linkTimestamped(t *testing.T, dir, target string, files ...string) {
 	t.Helper()
 	if err := os.Symlink(target, filepath.Join(dir, "..data")); err != nil {
 		t.Fatalf("symlink ..data: %v", err)
 	}
-	if err := os.Symlink(filepath.Join("..data", "application.yaml"), filepath.Join(dir, "application.yaml")); err != nil {
-		t.Fatalf("symlink application.yaml: %v", err)
+	for _, file := range files {
+		if err := os.Symlink(filepath.Join("..data", file), filepath.Join(dir, file)); err != nil {
+			t.Fatalf("symlink %s: %v", file, err)
+		}
 	}
 }
 
-func swapTimestamped(t *testing.T, dir, newDir, content, oldDir string) {
+func swapTimestamped(t *testing.T, dir, newDir string, files map[string]string, oldDir string) {
 	t.Helper()
-	writeTimestamped(t, dir, newDir, content)
+	writeTimestamped(t, dir, newDir, files)
 	tmp := filepath.Join(dir, "..data_tmp")
 	_ = os.Remove(tmp)
 	if err := os.Symlink(newDir, tmp); err != nil {
@@ -425,6 +449,11 @@ func TestManagerConcurrentReadsAndReloadsRace(t *testing.T) {
 				mgr.GetHost("es1")
 				mgr.GetHostNames()
 				mgr.Snapshot()
+				_ = mgr.Secret()
+				_ = mgr.ESGzip()
+				_ = mgr.RestHistorySize()
+				_ = mgr.AuthConfig()
+				_ = mgr.ConfigStatus()
 			}
 		}()
 	}
@@ -487,5 +516,204 @@ func TestManagerCloseIdempotentAndNoGoroutineLeak(t *testing.T) {
 	}
 	if err := neverStarted.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func configWithReloadables(gzip bool, histSize int) string {
+	return fmt.Sprintf(
+		"secret: \"s\"\nbasePath: \"/\"\nes:\n  gzip: %t\nrest:\n  history:\n    size: %d\nhosts:\n  - host: \"http://es1:9200\"\n    name: es1\n",
+		gzip, histSize,
+	)
+}
+
+func TestManagerReloadAppliesReloadableProviders(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "application.yaml")
+	writeConfig(t, path, configWithReloadables(false, 50))
+
+	reloads := 0
+	mgr, err := NewManager(path, WithOnReload(func(_, _ *Snapshot) { reloads++ }))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if mgr.ESGzip() || mgr.RestHistorySize() != 50 {
+		t.Fatalf("initial providers = (%t, %d), want (false, 50)", mgr.ESGzip(), mgr.RestHistorySize())
+	}
+
+	writeConfig(t, path, configWithReloadables(true, 10))
+	changed, err := mgr.Reload()
+	if err != nil || !changed {
+		t.Fatalf("Reload = (%t, %v), want (true, nil)", changed, err)
+	}
+	if !mgr.ESGzip() || mgr.RestHistorySize() != 10 {
+		t.Fatalf("providers = (%t, %d), want (true, 10)", mgr.ESGzip(), mgr.RestHistorySize())
+	}
+	// onReload fires on any applied change, not only hosts changes.
+	if reloads != 1 {
+		t.Fatalf("onReload calls = %d, want 1", reloads)
+	}
+	snap := mgr.Snapshot()
+	if snap.Generation != 2 {
+		t.Fatalf("generation = %d, want 2", snap.Generation)
+	}
+	if len(snap.RestartPending) != 0 {
+		t.Fatalf("RestartPending = %#v, want empty (all fields reloadable)", snap.RestartPending)
+	}
+}
+
+func TestManagerConfigStatus(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "application.yaml")
+	writeConfig(t, path, configWithReloadables(true, 50))
+	mgr, err := NewManager(path)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	status := mgr.ConfigStatus()
+	if status.Generation != 1 {
+		t.Errorf("Generation = %d, want 1", status.Generation)
+	}
+	if len(status.Digest) != 64 {
+		t.Errorf("Digest = %q, want 64 hex chars", status.Digest)
+	}
+	if status.LoadedAt.IsZero() {
+		t.Error("LoadedAt is zero")
+	}
+	if status.HostsCount != 1 {
+		t.Errorf("HostsCount = %d, want 1", status.HostsCount)
+	}
+	if !status.ESGzip || status.RestHistorySize != 50 || status.AuthType != "" {
+		t.Errorf("status = %+v, want gzip=true history=50 authType=\"\"", status)
+	}
+	if len(status.RestartPending) != 0 {
+		t.Errorf("RestartPending = %#v, want empty", status.RestartPending)
+	}
+
+	// Restart-required changes are surfaced by name, never by value.
+	writeConfig(t, path, "secret: \"s\"\nbasePath: \"/cerebro\"\ndata:\n  path: /data/other.db\nauth:\n  type: \"basic\"\n  settings:\n    username: u\n    password: p\n")
+	if changed, err := mgr.Reload(); err != nil || !changed {
+		t.Fatalf("Reload = (%t, %v), want (true, nil)", changed, err)
+	}
+	status = mgr.ConfigStatus()
+	want := []string{"basePath", "data.path", "auth.type"}
+	if len(status.RestartPending) != len(want) {
+		t.Fatalf("RestartPending = %#v, want %#v", status.RestartPending, want)
+	}
+	for i := range want {
+		if status.RestartPending[i] != want[i] {
+			t.Fatalf("RestartPending = %#v, want %#v", status.RestartPending, want)
+		}
+	}
+	if status.AuthType != "basic" {
+		t.Errorf("AuthType = %q, want basic", status.AuthType)
+	}
+}
+
+func TestManagerSecretFileRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "application.yaml")
+	keyPath := filepath.Join(dir, "session-key")
+	writeConfig(t, keyPath, "first-secret\n")
+	writeConfig(t, path, "secretFile: \"session-key\"\nhosts:\n  - host: \"http://es1:9200\"\n    name: es1\n")
+
+	log, buf := newTestLogger()
+	mgr, err := NewManager(path, WithLogger(log))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	before := mgr.Snapshot()
+	if mgr.Secret() != "first-secret" {
+		t.Fatalf("Secret = %q, want first-secret", mgr.Secret())
+	}
+
+	// Only the projected Secret file changes: the digest must still move.
+	writeConfig(t, keyPath, "rotated-secret\n")
+	changed, err := mgr.Reload()
+	if err != nil || !changed {
+		t.Fatalf("Reload = (%t, %v), want (true, nil)", changed, err)
+	}
+	if mgr.Secret() != "rotated-secret" {
+		t.Fatalf("Secret = %q, want rotated-secret", mgr.Secret())
+	}
+	after := mgr.Snapshot()
+	if after.Digest == before.Digest {
+		t.Fatal("digest unchanged after a Secret-file-only rotation")
+	}
+	if after.Generation != before.Generation+1 {
+		t.Fatalf("generation = %d, want %d", after.Generation, before.Generation+1)
+	}
+	if len(after.RestartPending) != 0 {
+		t.Fatalf("RestartPending = %#v, want empty (secret is reloadable)", after.RestartPending)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "session signing key changed") {
+		t.Fatalf("expected rotation WARN, got %q", out)
+	}
+	for _, secret := range []string{"first-secret", "rotated-secret"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("logs leaked %q: %s", secret, out)
+		}
+	}
+
+	// A missing referenced file is a parse error: last-known-good is kept.
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatalf("remove key: %v", err)
+	}
+	if changed, err := mgr.Reload(); err == nil || changed {
+		t.Fatalf("Reload = (%t, %v), want (false, error)", changed, err)
+	}
+	if mgr.Secret() != "rotated-secret" {
+		t.Fatalf("Secret = %q after failed reload, want rotated-secret", mgr.Secret())
+	}
+}
+
+func TestManagerWatchSecretFileSymlinkSwap(t *testing.T) {
+	if err := probeFSNotify(t.TempDir()); err != nil {
+		t.Skipf("fsnotify unavailable: %v", err)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "application.yaml")
+	cfg := "secretFile: \"session-key\"\nhosts:\n  - host: \"http://es1:9200\"\n    name: es1\n"
+	writeTimestamped(t, dir, "..2026_12_18_01", map[string]string{
+		"application.yaml": cfg,
+		"session-key":      "secret-one",
+	})
+	linkTimestamped(t, dir, "..2026_12_18_01", "application.yaml", "session-key")
+
+	log, buf := newTestLogger()
+	mgr, err := NewManager(path, WithLogger(log), WithDebounce(50*time.Millisecond), WithPollInterval(0))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mgr.Watch(ctx, nil)
+	defer func() { _ = mgr.Close() }()
+	time.Sleep(150 * time.Millisecond)
+
+	if mgr.Secret() != "secret-one" {
+		t.Fatalf("Secret = %q, want secret-one", mgr.Secret())
+	}
+
+	swapTimestamped(t, dir, "..2026_12_18_02", map[string]string{
+		"application.yaml": cfg,
+		"session-key":      "secret-two",
+	}, "..2026_12_18_01")
+
+	if !waitFor(t, 2*time.Second, func() bool { return mgr.Secret() == "secret-two" }) {
+		t.Fatalf("secret swap not picked up: %q", mgr.Secret())
+	}
+	if gen := mgr.Snapshot().Generation; gen != 2 {
+		t.Fatalf("generation = %d, want 2", gen)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "session signing key changed") {
+		t.Fatalf("expected rotation WARN, got %q", out)
+	}
+	if strings.Contains(out, "secret-two") || strings.Contains(out, "secret-one") {
+		t.Fatalf("logs leaked the session key: %s", out)
 	}
 }

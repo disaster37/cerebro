@@ -32,8 +32,10 @@ func NewServer(port int, cfg *config.Config, h *handler.Handlers) *server.Hertz 
 	// --- Public routes (no session required) ---
 	// The SPA shell served on /login renders the login form; /connect/hosts
 	// feeds the connect screen; assets/favicon/logo are needed to render them.
+	// /config/status is an ops endpoint with no secrets in its payload.
 	srv.GET("/login", h.AuthIndex)
 	srv.GET("/connect/hosts", h.ConnectIndex)
+	srv.GET("/config/status", h.ConfigStatus)
 	srv.POST("/auth/login", h.AuthLogin)
 	srv.POST("/auth/logout", h.AuthLogout)
 	srv.GET("/auth/me", h.AuthMe)
@@ -64,7 +66,9 @@ func NewServer(port int, cfg *config.Config, h *handler.Handlers) *server.Hertz 
 	// API calls without a session get the {"status":303,"body":null} envelope
 	// (HTTP 200); browser navigations get a 302 to /login. GET / and the SPA
 	// fallback are protected like the original Application.index.
-	srv.Use(auth.AuthMiddleware(h.Auth, cfg.Secret))
+	// h.Secret.Secret is a func() string method value: the signing key is read
+	// per request so a reloaded secret takes effect immediately.
+	srv.Use(auth.AuthMiddleware(h.Auth, h.Secret.Secret))
 
 	srv.GET("/", h.ApplicationIndex)
 	srv.POST("/connect", h.ConnectConnect)

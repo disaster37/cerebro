@@ -27,7 +27,7 @@ func (h *Handlers) AuthIndex(ctx context.Context, c *app.RequestContext) {
 	// /login is intentionally NOT behind AuthMiddleware (it must render for
 	// unauthenticated users), so inspect the session cookie directly to keep
 	// the "already logged in -> back to the app" behavior.
-	if _, ok := auth.SessionUser(c, h.Secret); ok {
+	if _, ok := auth.SessionUser(c, h.Secret.Secret()); ok {
 		c.Redirect(http.StatusFound, []byte("/"))
 		return
 	}

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -135,5 +136,154 @@ hosts:
 	got := cfg.Hosts[0].HeadersWhitelist
 	if len(got) != 2 || got[0] != "x-proxy-user" || got[1] != "x-other" {
 		t.Errorf("HeadersWhitelist = %#v, want [x-proxy-user x-other]", got)
+	}
+}
+
+func TestParseConfigResolvesCredentialFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, filepath.Join(dir, "session-key"), "file-secret\n")
+	writeConfig(t, filepath.Join(dir, "basic-pw"), "basic-file-pw\r\n")
+	writeConfig(t, filepath.Join(dir, "sub", "bind-pw"), "bind-file-pw")
+
+	yaml := `
+secretFile: "session-key"
+auth:
+  type: "basic"
+  settings:
+    password-file: "basic-pw"
+    bind-pw-file: "sub/bind-pw"
+`
+	p := filepath.Join(dir, "application.yaml")
+	writeConfig(t, p, yaml)
+	cfg, err := NewConfig(p)
+	if err != nil {
+		t.Fatalf("NewConfig: %v", err)
+	}
+	if cfg.Secret != "file-secret" {
+		t.Errorf("Secret = %q, want file-secret (trailing newline trimmed)", cfg.Secret)
+	}
+	if cfg.Auth.Settings.Password != "basic-file-pw" {
+		t.Errorf("Password = %q, want basic-file-pw", cfg.Auth.Settings.Password)
+	}
+	if cfg.Auth.Settings.BindPW != "bind-file-pw" {
+		t.Errorf("BindPW = %q, want bind-file-pw", cfg.Auth.Settings.BindPW)
+	}
+	if got := fileRefPaths(cfg, dir); len(got) != 3 {
+		t.Errorf("fileRefPaths = %#v, want 3 resolved paths", got)
+	}
+}
+
+func TestParseConfigAbsoluteCredentialFile(t *testing.T) {
+	dir := t.TempDir()
+	abs := filepath.Join(dir, "abs-key")
+	writeConfig(t, abs, "abs-secret")
+	p := filepath.Join(dir, "application.yaml")
+	writeConfig(t, p, "secretFile: "+abs+"\n")
+	cfg, err := NewConfig(p)
+	if err != nil {
+		t.Fatalf("NewConfig: %v", err)
+	}
+	if cfg.Secret != "abs-secret" {
+		t.Errorf("Secret = %q, want abs-secret", cfg.Secret)
+	}
+}
+
+func TestParseConfigCredentialFileEnvWins(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, filepath.Join(dir, "session-key"), "file-secret")
+	writeConfig(t, filepath.Join(dir, "basic-pw"), "file-basic-pw")
+	writeConfig(t, filepath.Join(dir, "bind-pw"), "file-bind-pw")
+	p := filepath.Join(dir, "application.yaml")
+	writeConfig(t, p, `
+secretFile: "session-key"
+auth:
+  settings:
+    password-file: "basic-pw"
+    bind-pw-file: "bind-pw"
+`)
+	t.Setenv("CEREBRO_SECRET", "env-secret")
+	t.Setenv("BASIC_AUTH_PWD", "env-basic-pw")
+	t.Setenv("LDAP_BIND_PWD", "env-bind-pw")
+
+	cfg, err := NewConfig(p)
+	if err != nil {
+		t.Fatalf("NewConfig: %v", err)
+	}
+	if cfg.Secret != "env-secret" {
+		t.Errorf("Secret = %q, want env-secret (env must win over the file ref)", cfg.Secret)
+	}
+	if cfg.Auth.Settings.Password != "env-basic-pw" {
+		t.Errorf("Password = %q, want env-basic-pw", cfg.Auth.Settings.Password)
+	}
+	if cfg.Auth.Settings.BindPW != "env-bind-pw" {
+		t.Errorf("BindPW = %q, want env-bind-pw", cfg.Auth.Settings.BindPW)
+	}
+}
+
+func TestParseConfigCredentialFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, filepath.Join(dir, "oversized"), strings.Repeat("a", MaxConfigBytes+1))
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{"missing secret file", "secretFile: \"nope\"\n"},
+		{"missing password file", "auth:\n  settings:\n    password-file: \"nope\"\n"},
+		{"missing bind-pw file", "auth:\n  settings:\n    bind-pw-file: \"nope\"\n"},
+		{"oversized secret file", "secretFile: \"oversized\"\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, "application.yaml")
+			writeConfig(t, p, tc.yaml)
+			if _, err := NewConfig(p); err == nil {
+				t.Fatal("expected error for unreadable/oversized credential file")
+			}
+		})
+	}
+}
+
+func TestRestartOnlyDiff(t *testing.T) {
+	base := &Config{
+		BasePath:        "/",
+		DataPath:        "/data/db",
+		RestHistorySize: 50,
+		ESGzip:          true,
+		Secret:          "s",
+		Auth: AuthConfig{
+			Type:     "basic",
+			Settings: AuthSettings{Username: "u", Password: "p"},
+		},
+	}
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		want   []string
+	}{
+		{"no change", func(*Config) {}, nil},
+		{"basePath", func(c *Config) { c.BasePath = "/cerebro" }, []string{"basePath"}},
+		{"data.path", func(c *Config) { c.DataPath = "/data/other.db" }, []string{"data.path"}},
+		{"auth.type", func(c *Config) { c.Auth.Type = "ldap" }, []string{"auth.type"}},
+		{"reloadable fields only", func(c *Config) {
+			c.Secret = "other"
+			c.RestHistorySize = 10
+			c.ESGzip = false
+			c.Auth.Settings.Password = "other"
+		}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			next := *base
+			tc.mutate(&next)
+			got := restartOnlyDiff(base, &next)
+			if len(got) != len(tc.want) {
+				t.Fatalf("restartOnlyDiff = %#v, want %#v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("restartOnlyDiff = %#v, want %#v", got, tc.want)
+				}
+			}
+		})
 	}
 }

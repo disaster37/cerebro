@@ -31,7 +31,7 @@ func (h *Handlers) AuthLogin(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	if err := auth.SetSessionCookie(c, h.Secret, username); err != nil {
+	if err := auth.SetSessionCookie(c, h.Secret.Secret(), username); err != nil {
 		// Misconfigured signing secret: fail closed instead of issuing an
 		// empty/unsigned session.
 		c.Redirect(http.StatusFound, []byte("/login"))
@@ -60,7 +60,7 @@ func (h *Handlers) AuthMe(ctx context.Context, c *app.RequestContext) {
 	enabled := h.Auth != nil && h.Auth.IsEnabled()
 	resp := AuthMeResponse{AuthEnabled: enabled}
 	if enabled {
-		if username, ok := auth.SessionUser(c, h.Secret); ok {
+		if username, ok := auth.SessionUser(c, h.Secret.Secret()); ok {
 			resp.Username = username
 		}
 	}

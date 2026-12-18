@@ -96,9 +96,9 @@ func newRestHandlers(t *testing.T, fake *execFake) *Handlers {
 	}
 	return &Handlers{
 		Hosts:  hosts,
-		Rest:   service.NewRestService(fake, fake, fake, fake, nil, 0),
+		Rest:   service.NewRestService(fake, fake, fake, fake, nil, func() int { return 0 }),
 		Log:    logrus.New(),
-		Secret: "test-secret",
+		Secret: staticSecret("test-secret"),
 	}
 }
 
@@ -158,7 +158,7 @@ func TestPerRequestCredentialsDoNotMutateRegistry(t *testing.T) {
 		Hosts:  hosts,
 		Navbar: service.NewNavbarService(fake),
 		Log:    logrus.New(),
-		Secret: "test-secret",
+		Secret: staticSecret("test-secret"),
 	}
 
 	engine := route.NewEngine(hertzconfig.NewOptions(nil))

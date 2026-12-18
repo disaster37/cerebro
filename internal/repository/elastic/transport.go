@@ -51,7 +51,10 @@ func newInsecureHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-func newTargetTransport(client *http.Client, gzip bool) *targetTransport {
+// newTargetTransport builds the shared transport. gzip is a provider so the
+// es.gzip setting can be hot-reloaded: the Accept-Encoding policy is applied
+// per request, and no connection state is bound to it.
+func newTargetTransport(client *http.Client, gzip func() bool) *targetTransport {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
@@ -65,7 +68,7 @@ func newTargetTransport(client *http.Client, gzip bool) *targetTransport {
 type targetTransport struct {
 	http         *http.Client
 	insecureHTTP *http.Client
-	gzip         bool
+	gzip         func() bool
 }
 
 func (t *targetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -96,7 +99,7 @@ func (t *targetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	if t.gzip {
+	if t.gzip != nil && t.gzip() {
 		req.Header.Del("Accept-Encoding")
 	} else {
 		req.Header.Set("Accept-Encoding", "identity")

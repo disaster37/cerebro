@@ -14,10 +14,12 @@ type RestService struct {
 	raw         domain.RawAPI
 	dataStreams domain.DataStreamAPI
 	history     domain.RestHistoryRepository
-	histMax     int
+	// histMax is a provider (pass e.g. (*config.Manager).RestHistorySize) so
+	// rest.history.size hot-reloads: it is read per save.
+	histMax func() int
 }
 
-func NewRestService(aliases domain.AliasAPI, cluster domain.ClusterAPI, raw domain.RawAPI, dataStreams domain.DataStreamAPI, history domain.RestHistoryRepository, histMax int) *RestService {
+func NewRestService(aliases domain.AliasAPI, cluster domain.ClusterAPI, raw domain.RawAPI, dataStreams domain.DataStreamAPI, history domain.RestHistoryRepository, histMax func() int) *RestService {
 	return &RestService{aliases: aliases, cluster: cluster, raw: raw, dataStreams: dataStreams, history: history, histMax: histMax}
 }
 
@@ -112,7 +114,7 @@ func (s *RestService) Request(ctx context.Context, req domain.CerebroRequest) (d
 			CreatedAt: time.Now(),
 		}
 		if s.history != nil {
-			_, _ = s.history.SaveHistory(restReq, s.histMax)
+			_, _ = s.history.SaveHistory(restReq, s.histMax())
 		}
 	}
 

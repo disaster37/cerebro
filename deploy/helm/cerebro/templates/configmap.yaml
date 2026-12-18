@@ -1,3 +1,8 @@
+{{- /* Credentials are needed when a session key is supplied or auth is on. */ -}}
+{{- $usesSecret := or (ne .Values.config.auth.type "") (ne .Values.secret.sessionKey "") -}}
+{{- /* With a volume-mounted Secret the *File keys point at the projected files
+       in /opt/cerebro/conf instead of env vars, so Secret edits hot-reload. */ -}}
+{{- $mountSecret := and .Values.secret.mountAsVolume $usesSecret -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,4 +11,15 @@ metadata:
     {{- include "cerebro.labels" . | nindent 4 }}
 data:
   application.yaml: |
-    {{- toYaml .Values.config | nindent 4 }}
+    {{- $cfg := deepCopy .Values.config }}
+    {{- if $mountSecret }}
+    {{- $_ := set $cfg "secretFile" "/opt/cerebro/conf/session-key" }}
+    {{- $settings := index (index $cfg "auth") "settings" }}
+    {{- if eq .Values.config.auth.type "basic" }}
+    {{- $_ := set $settings "password-file" "/opt/cerebro/conf/basic-auth-password" }}
+    {{- end }}
+    {{- if eq .Values.config.auth.type "ldap" }}
+    {{- $_ := set $settings "bind-pw-file" "/opt/cerebro/conf/ldap-bind-password" }}
+    {{- end }}
+    {{- end }}
+    {{- toYaml $cfg | nindent 4 }}

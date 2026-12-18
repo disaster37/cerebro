@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -24,7 +25,11 @@ const MaxConfigBytes = 1 << 20
 // Config holds the application configuration loaded from conf/application.yaml
 // (or an explicit --config path) with environment variable overrides.
 type Config struct {
-	Secret          string
+	Secret string
+	// SecretFile names a file whose contents replace Secret (unless
+	// CEREBRO_SECRET is set, which always wins) — used to deliver the session
+	// key from a volume-mounted Secret so rotation hot-reloads.
+	SecretFile      string
 	BasePath        string
 	DataPath        string
 	RestHistorySize int
@@ -41,7 +46,10 @@ type AuthConfig struct {
 
 // AuthSettings holds basic and LDAP authentication settings.
 type AuthSettings struct {
-	Username, Password                string
+	Username, Password string
+	// PasswordFile and BindPWFile name files whose contents replace Password
+	// and BindPW (unless BASIC_AUTH_PWD / LDAP_BIND_PWD are set).
+	PasswordFile, BindPWFile          string
 	URL, BaseDN, Method, UserTemplate string
 	BindDN, BindPW                    string
 	GroupSearch                       GroupSearchConfig
@@ -71,13 +79,17 @@ type ESAuth struct {
 
 // NewConfig loads conf/application.yaml (or the given path) with env overrides.
 func NewConfig(path string) (*Config, error) {
-	raw, err := readConfigFile(path)
+	absPath, err := filepath.Abs(filepath.Clean(path))
 	if err != nil {
-		return nil, fmt.Errorf("read config %s: %w", path, err)
+		return nil, fmt.Errorf("resolve config path %s: %w", path, err)
 	}
-	cfg, err := parseConfigBytes(raw)
+	raw, err := readConfigFile(absPath)
 	if err != nil {
-		return nil, fmt.Errorf("parse config %s: %w", path, err)
+		return nil, fmt.Errorf("read config %s: %w", absPath, err)
+	}
+	cfg, err := parseConfigBytes(raw, filepath.Dir(absPath))
+	if err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", absPath, err)
 	}
 	return cfg, nil
 }
@@ -103,7 +115,9 @@ func readConfigFile(path string) ([]byte, error) {
 
 // parseConfigBytes parses raw YAML into a Config using an isolated viper
 // instance so reloads never share mutable state with the running snapshot.
-func parseConfigBytes(raw []byte) (*Config, error) {
+// Credential file references are resolved against dir (the config file's
+// directory) so they follow kubelet's ..data symlink swaps.
+func parseConfigBytes(raw []byte, dir string) (*Config, error) {
 	if len(bytes.TrimSpace(raw)) > 0 {
 		var root map[string]any
 		if err := yaml.Unmarshal(raw, &root); err != nil {
@@ -119,15 +133,18 @@ func parseConfigBytes(raw []byte) (*Config, error) {
 	// Explicit env bindings (see plan §3.2).
 	bindings := map[string]string{
 		"secret":                                        "CEREBRO_SECRET",
+		"secretFile":                                    "CEREBRO_SECRET_FILE",
 		"auth.type":                                     "AUTH_TYPE",
 		"auth.settings.username":                        "BASIC_AUTH_USER",
 		"auth.settings.password":                        "BASIC_AUTH_PWD",
+		"auth.settings.password-file":                   "BASIC_AUTH_PWD_FILE",
 		"auth.settings.url":                             "LDAP_URL",
 		"auth.settings.base-dn":                         "LDAP_BASE_DN",
 		"auth.settings.method":                          "LDAP_METHOD",
 		"auth.settings.user-template":                   "LDAP_USER_TEMPLATE",
 		"auth.settings.bind-dn":                         "LDAP_BIND_DN",
 		"auth.settings.bind-pw":                         "LDAP_BIND_PWD",
+		"auth.settings.bind-pw-file":                    "LDAP_BIND_PWD_FILE",
 		"auth.settings.group-search.base-dn":            "LDAP_GROUP_BASE_DN",
 		"auth.settings.group-search.user-attr":          "LDAP_USER_ATTR",
 		"auth.settings.group-search.user-attr-template": "LDAP_USER_ATTR_TEMPLATE",
@@ -145,6 +162,7 @@ func parseConfigBytes(raw []byte) (*Config, error) {
 
 	cfg := &Config{
 		Secret:          v.GetString("secret"),
+		SecretFile:      v.GetString("secretFile"),
 		BasePath:        v.GetString("basePath"),
 		DataPath:        v.GetString("data.path"),
 		RestHistorySize: v.GetInt("rest.history.size"),
@@ -154,12 +172,14 @@ func parseConfigBytes(raw []byte) (*Config, error) {
 			Settings: AuthSettings{
 				Username:     v.GetString("auth.settings.username"),
 				Password:     v.GetString("auth.settings.password"),
+				PasswordFile: v.GetString("auth.settings.password-file"),
 				URL:          v.GetString("auth.settings.url"),
 				BaseDN:       v.GetString("auth.settings.base-dn"),
 				Method:       v.GetString("auth.settings.method"),
 				UserTemplate: v.GetString("auth.settings.user-template"),
 				BindDN:       v.GetString("auth.settings.bind-dn"),
 				BindPW:       v.GetString("auth.settings.bind-pw"),
+				BindPWFile:   v.GetString("auth.settings.bind-pw-file"),
 				GroupSearch: GroupSearchConfig{
 					BaseDN:           v.GetString("auth.settings.group-search.base-dn"),
 					UserAttr:         v.GetString("auth.settings.group-search.user-attr"),
@@ -174,37 +194,103 @@ func parseConfigBytes(raw []byte) (*Config, error) {
 		return nil, fmt.Errorf("unmarshal hosts: %w", err)
 	}
 
+	if err := cfg.resolveCredentialFiles(dir); err != nil {
+		return nil, err
+	}
+
 	return cfg, nil
+}
+
+// resolveCredentialFiles replaces the inline credential values with the
+// contents of their *File counterparts. An env-delivered credential always
+// wins (viper precedence: CLI > env > file), so a file reference is inert when
+// its env var is set.
+func (c *Config) resolveCredentialFiles(dir string) error {
+	refs := []struct {
+		file, guardEnv string
+		dst            *string
+	}{
+		{c.SecretFile, "CEREBRO_SECRET", &c.Secret},
+		{c.Auth.Settings.PasswordFile, "BASIC_AUTH_PWD", &c.Auth.Settings.Password},
+		{c.Auth.Settings.BindPWFile, "LDAP_BIND_PWD", &c.Auth.Settings.BindPW},
+	}
+	for _, ref := range refs {
+		if ref.file == "" || envSet(ref.guardEnv) {
+			continue
+		}
+		full := resolvePath(dir, ref.file)
+		content, err := readConfigFile(full)
+		if err != nil {
+			return fmt.Errorf("read credential file %s: %w", full, err)
+		}
+		// Trailing newline is an editor/echo artifact, not part of the secret.
+		*ref.dst = strings.TrimRight(string(content), "\r\n")
+	}
+	return nil
+}
+
+// fileRefPaths returns the resolved credential file reference paths so the
+// Manager can include their contents in the configuration digest (a
+// Secret-file-only rotation must still trigger a reload).
+func fileRefPaths(cfg *Config, dir string) []string {
+	if cfg == nil {
+		return nil
+	}
+	candidates := []string{
+		cfg.SecretFile,
+		cfg.Auth.Settings.PasswordFile,
+		cfg.Auth.Settings.BindPWFile,
+	}
+	paths := make([]string, 0, len(candidates))
+	seen := make(map[string]struct{}, len(candidates))
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		full := resolvePath(dir, p)
+		if _, ok := seen[full]; ok {
+			continue
+		}
+		seen[full] = struct{}{}
+		paths = append(paths, full)
+	}
+	return paths
+}
+
+// resolvePath resolves p against dir, leaving absolute paths untouched.
+func resolvePath(dir, p string) string {
+	if filepath.IsAbs(p) || dir == "" {
+		return p
+	}
+	return filepath.Join(dir, p)
+}
+
+// envSet reports whether the environment variable is present (even if empty):
+// an explicitly configured env credential is authoritative.
+func envSet(env string) bool {
+	_, ok := os.LookupEnv(env)
+	return ok
 }
 
 // restartOnlyDiff returns the names of restart-only fields that changed
 // between prev and next. Values are never included.
+//
+// secret, es.gzip, rest.history.size and auth.settings are reloadable (applied
+// live through Manager providers) so they are deliberately absent here.
 func restartOnlyDiff(prev, next *Config) []string {
 	if prev == nil || next == nil {
 		return nil
 	}
 
-	fields := make([]string, 0, 7)
-	if prev.Secret != next.Secret {
-		fields = append(fields, "secret")
-	}
+	fields := make([]string, 0, 3)
 	if prev.BasePath != next.BasePath {
 		fields = append(fields, "basePath")
 	}
 	if prev.DataPath != next.DataPath {
 		fields = append(fields, "data.path")
 	}
-	if prev.RestHistorySize != next.RestHistorySize {
-		fields = append(fields, "rest.history.size")
-	}
-	if prev.ESGzip != next.ESGzip {
-		fields = append(fields, "es.gzip")
-	}
 	if prev.Auth.Type != next.Auth.Type {
 		fields = append(fields, "auth.type")
-	}
-	if prev.Auth.Settings != next.Auth.Settings {
-		fields = append(fields, "auth.settings")
 	}
 	return fields
 }

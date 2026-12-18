@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/common/ut"
 	"github.com/cloudwego/hertz/pkg/protocol"
@@ -20,6 +21,16 @@ import (
 	"cerebro/internal/handler"
 	"cerebro/internal/service"
 )
+
+// staticSecret is a SecretProvider stub for server tests.
+type staticSecret string
+
+func (s staticSecret) Secret() string { return string(s) }
+
+// staticConfigStatus is a ConfigStatusProvider stub for server tests.
+type staticConfigStatus struct{ status domain.ConfigStatus }
+
+func (s staticConfigStatus) ConfigStatus() domain.ConfigStatus { return s.status }
 
 // fakeElastic satisfies the ElasticClient interface for the two methods the
 // navbar exercises; the embedded interface panics on anything else.
@@ -82,7 +93,8 @@ func newServerEngine(t *testing.T, authType string) (*handler.Handlers, *config.
 		Hosts:  hosts,
 		Navbar: service.NewNavbarService(&fakeElastic{}),
 		Log:    logrus.New(),
-		Secret: cfg.Secret,
+		Secret: staticSecret(cfg.Secret),
+		Config: staticConfigStatus{},
 	}
 	return h, cfg
 }
@@ -493,5 +505,49 @@ func TestServerStaticFilesServeWithoutGzipTempFiles(t *testing.T) {
 		if strings.Contains(e.Name(), ".tmp") {
 			t.Errorf("unexpected gzip cache file %q created", e.Name())
 		}
+	}
+}
+
+// TestServerConfigStatusIsPublicAndSecretFree pins that GET /config/status is
+// reachable without a session and exposes no credentials.
+func TestServerConfigStatusIsPublicAndSecretFree(t *testing.T) {
+	h, cfg := newServerEngine(t, "basic")
+	h.Config = staticConfigStatus{status: domain.ConfigStatus{
+		Generation:      7,
+		Digest:          strings.Repeat("ab", 32),
+		LoadedAt:        time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC),
+		HostsCount:      2,
+		ESGzip:          true,
+		RestHistorySize: 25,
+		AuthType:        "basic",
+		RestartPending:  []string{"data.path"},
+	}}
+	srv := NewServer(0, cfg, h)
+
+	res := ut.PerformRequest(srv.Engine, "GET", "/config/status", nil).Result()
+	if res.StatusCode() != http.StatusOK {
+		t.Fatalf("HTTP status = %d, want 200", res.StatusCode())
+	}
+	env := envelope(t, res.Body())
+	if env.Status != 200 {
+		t.Fatalf("envelope status = %d, want 200", env.Status)
+	}
+	var status domain.ConfigStatus
+	if err := json.Unmarshal(env.Body, &status); err != nil {
+		t.Fatalf("unmarshal config status: %v (body %q)", err, env.Body)
+	}
+	if status.Generation != 7 || status.HostsCount != 2 || status.RestHistorySize != 25 {
+		t.Errorf("status = %+v, want generation 7, hosts 2, history 25", status)
+	}
+	if status.Digest != strings.Repeat("ab", 32) || !status.ESGzip || status.AuthType != "basic" {
+		t.Errorf("status = %+v, want the configured digest/gzip/authType", status)
+	}
+	if len(status.RestartPending) != 1 || status.RestartPending[0] != "data.path" {
+		t.Errorf("RestartPending = %#v, want [data.path]", status.RestartPending)
+	}
+	// No credential material may appear in the payload.
+	body := string(env.Body)
+	if strings.Contains(body, cfg.Secret) || strings.Contains(body, "secret") {
+		t.Errorf("config status leaked credential material: %s", body)
 	}
 }

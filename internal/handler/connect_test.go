@@ -42,7 +42,7 @@ func newConnectHandlers(t *testing.T, fake *connectFake, logger *logrus.Logger) 
 		Hosts:   hosts,
 		Connect: service.NewConnectService(fake),
 		Log:     logger,
-		Secret:  "test-secret",
+		Secret:  staticSecret("test-secret"),
 	}
 }
 
@@ -171,7 +171,7 @@ func TestProcessPerRequestCredentialsAndIsolation(t *testing.T) {
 		Hosts:   hosts,
 		Connect: service.NewConnectService(fake),
 		Log:     logrus.New(),
-		Secret:  "test-secret",
+		Secret:  staticSecret("test-secret"),
 	}
 
 	// Custom host with per-request credentials and trustCertificate.

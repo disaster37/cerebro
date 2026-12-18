@@ -36,7 +36,7 @@ func newBasicAuthSvc(t *testing.T) domain.AuthService {
 // the context user (mirroring how process() reads it).
 func newEngine(svc domain.AuthService) *route.Engine {
 	engine := route.NewEngine(hertzconfig.NewOptions(nil))
-	engine.Use(AuthMiddleware(svc, testSecret))
+	engine.Use(AuthMiddleware(svc, func() string { return testSecret }))
 	engine.POST("/probe", func(ctx context.Context, c *app.RequestContext) {
 		name := ""
 		if u, ok := c.Get("user"); ok {
@@ -236,5 +236,100 @@ func TestSetSessionCookie_EmptySecretFailsClosed(t *testing.T) {
 	ck.SetKey(SessionCookie)
 	if res.Header.Cookie(ck) && len(ck.Value()) > 0 {
 		t.Errorf("session cookie must not be issued with an empty secret")
+	}
+}
+
+// TestAuthMiddleware_SecretRotationInvalidatesOldSession pins the hot-reload
+// contract: after the signing key changes, cookies issued under the previous
+// key are rejected (unauthenticated path) and cookies under the new key work.
+func TestAuthMiddleware_SecretRotationInvalidatesOldSession(t *testing.T) {
+	secret := testSecret
+	engine := route.NewEngine(hertzconfig.NewOptions(nil))
+	engine.Use(AuthMiddleware(newBasicAuthSvc(t), func() string { return secret }))
+	engine.POST("/probe", func(ctx context.Context, c *app.RequestContext) {
+		name := ""
+		if u, ok := c.Get("user"); ok {
+			if user, ok := u.(*domain.User); ok && user != nil {
+				name = user.Name
+			}
+		}
+		c.JSON(200, map[string]string{"user": name})
+	})
+
+	oldCookie, err := newSecureCookie(testSecret).Encode(SessionCookie, "alice")
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	cookieHeader := ut.Header{Key: "Cookie", Value: SessionCookie + "=" + oldCookie}
+
+	// Before rotation: accepted.
+	res := perform(engine, cookieHeader).Result()
+	if !strings.Contains(string(res.Body()), `"user":"alice"`) {
+		t.Fatalf("pre-rotation body = %s, want user alice", res.Body())
+	}
+
+	// Rotate the key as a reload would.
+	secret = "rotated-secret"
+
+	res = perform(engine, cookieHeader).Result()
+	if res.StatusCode() != 200 {
+		t.Fatalf("post-rotation HTTP status = %d, want 200 (envelope)", res.StatusCode())
+	}
+	var env domain.Response
+	if err := json.Unmarshal(res.Body(), &env); err != nil {
+		t.Fatalf("unmarshal envelope: %v (body %q)", err, res.Body())
+	}
+	if env.Status != 303 || string(env.Body) != "null" {
+		t.Fatalf("envelope = {%d, %s}, want {303, null} (old session invalidated)", env.Status, env.Body)
+	}
+
+	// A cookie issued under the new key is accepted.
+	newCookie, err := newSecureCookie("rotated-secret").Encode(SessionCookie, "bob")
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	res = perform(engine, ut.Header{Key: "Cookie", Value: SessionCookie + "=" + newCookie}).Result()
+	if !strings.Contains(string(res.Body()), `"user":"bob"`) {
+		t.Fatalf("body = %s, want user bob under the rotated key", res.Body())
+	}
+}
+
+func TestDynamicAuthService_Swap(t *testing.T) {
+	svc := NewDynamicAuthService(newBasicAuthSvc(t))
+	if !svc.IsEnabled() {
+		t.Fatal("IsEnabled = false, want true")
+	}
+	if _, ok := svc.Auth("u", "p"); !ok {
+		t.Fatal("Auth(u,p) failed before swap")
+	}
+	if _, ok := svc.Auth("u", "wrong"); ok {
+		t.Fatal("Auth accepted a wrong password before swap")
+	}
+
+	rotated, err := NewAuthService(config.AuthConfig{
+		Type:     "basic",
+		Settings: config.AuthSettings{Username: "u", Password: "p2"},
+	})
+	if err != nil {
+		t.Fatalf("NewAuthService: %v", err)
+	}
+	svc.Swap(rotated)
+	if _, ok := svc.Auth("u", "p2"); !ok {
+		t.Fatal("Auth(u,p2) failed after swap")
+	}
+	if _, ok := svc.Auth("u", "p"); ok {
+		t.Fatal("Auth still accepted the previous password after swap")
+	}
+
+	// A nil swap is ignored (reload of invalid settings keeps the service).
+	svc.Swap(nil)
+	if _, ok := svc.Auth("u", "p2"); !ok {
+		t.Fatal("nil Swap must not change the service")
+	}
+
+	// A dynamic service with no initial service behaves like auth disabled.
+	empty := NewDynamicAuthService(nil)
+	if empty.IsEnabled() {
+		t.Fatal("IsEnabled = true, want false for a nil initial service")
 	}
 }

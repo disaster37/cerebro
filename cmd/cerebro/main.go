@@ -42,7 +42,7 @@ func main() {
 			&cli.BoolFlag{
 				Name:    "config-watch",
 				Value:   true,
-				Usage:   "Watch configuration file for changes and hot-reload reloadable settings (hosts)",
+				Usage:   "Watch configuration file for changes and hot-reload reloadable settings (hosts, es.gzip, rest.history.size, secret/auth.settings when file-delivered)",
 				EnvVars: []string{"CEREBRO_CONFIG_WATCH"},
 			},
 			&cli.DurationFlag{
@@ -70,16 +70,23 @@ func run(c *cli.Context) error {
 	log.SetFormatter(&logrus.TextFormatter{FullTimestamp: true})
 
 	var esClientAtomic atomic.Pointer[elastic.MultiClient]
+	// reload holds the reload policy for components that cannot read the
+	// Manager providers directly; its auth service is assigned after startup.
+	reload := &reloadHandler{
+		client: func() flavorCacheClearer {
+			if client := esClientAtomic.Load(); client != nil {
+				return client
+			}
+			return nil
+		},
+		log: log,
+	}
 
 	mgr, err := config.NewManager(
 		c.String("config"),
 		config.WithLogger(log),
 		config.WithPollInterval(pollInterval),
-		config.WithOnReload(func(_, _ *config.Snapshot) {
-			if client := esClientAtomic.Load(); client != nil {
-				client.ClearFlavorCache()
-			}
-		}),
+		config.WithOnReload(reload.onReload),
 	)
 	if err != nil {
 		return err
@@ -119,7 +126,8 @@ func run(c *cli.Context) error {
 		}
 	}
 
-	esClient, err := elastic.NewMultiClient(cfg.ESGzip)
+	// es.gzip is read per request from the live configuration.
+	esClient, err := elastic.NewMultiClient(mgr.ESGzip)
 	if err != nil {
 		return err
 	}
@@ -128,17 +136,21 @@ func run(c *cli.Context) error {
 	// Services, wired inside-out. esClient is passed for every narrow
 	// capability interface since *elastic.MultiClient implements the full
 	// domain.ElasticClient.
+	dynAuth := auth.NewDynamicAuthService(authSvc)
+	reload.auth = dynAuth
+
 	h := &handler.Handlers{
-		Auth:   authSvc,
+		Auth:   dynAuth,
 		Hosts:  mgr,
+		Secret: mgr,
+		Config: mgr,
 		Log:    log,
-		Secret: cfg.Secret,
 
 		Connect:         service.NewConnectService(esClient),
 		Overview:        service.NewOverviewService(esClient, esClient, esClient, esClient, esClient),
 		Nodes:           service.NewNodesService(esClient, esClient),
 		Navbar:          service.NewNavbarService(esClient),
-		Rest:            service.NewRestService(esClient, esClient, esClient, esClient, historyRepo, cfg.RestHistorySize),
+		Rest:            service.NewRestService(esClient, esClient, esClient, esClient, historyRepo, mgr.RestHistorySize),
 		Aliases:         service.NewAliasesService(esClient),
 		Analysis:        service.NewAnalysisService(esClient, esClient),
 		Cat:             service.NewCatService(esClient),
@@ -165,6 +177,42 @@ func run(c *cli.Context) error {
 	srv.Spin()
 
 	return nil
+}
+
+// reloadHandler is the OnReload policy for state that cannot be read from the
+// Manager providers on demand: the ES flavor cache and the auth service
+// implementation.
+type reloadHandler struct {
+	client func() flavorCacheClearer
+	auth   *auth.DynamicAuthService
+	log    logrus.FieldLogger
+}
+
+// flavorCacheClearer is the narrow client capability the reload policy needs
+// (satisfied by *elastic.MultiClient).
+type flavorCacheClearer interface {
+	ClearFlavorCache()
+}
+
+func (r *reloadHandler) onReload(prev, next *config.Snapshot) {
+	if !config.DiffHosts(prev.Hosts, next.Hosts).IsEmpty() {
+		if client := r.client(); client != nil {
+			client.ClearFlavorCache()
+		}
+	}
+	// auth.type is restart-required; only settings changes are applied live.
+	// Invalid new settings keep the previous service.
+	if r.auth == nil || prev.Config.Auth.Type != next.Config.Auth.Type ||
+		prev.Config.Auth.Settings == next.Config.Auth.Settings {
+		return
+	}
+	svc, err := auth.NewAuthService(next.Config.Auth)
+	if err != nil {
+		r.log.WithError(err).Error("reloaded auth.settings invalid; keeping previous auth service")
+		return
+	}
+	r.auth.Swap(svc)
+	r.log.Info("auth.settings applied from reloaded configuration")
 }
 
 func makeSignalWaiter(mgr *config.Manager, log *logrus.Logger, stopWatch context.CancelFunc) func(chan error) error {

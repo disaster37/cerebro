@@ -18,6 +18,11 @@ services:
     ports:
       - "127.0.0.1:9000:9000"
     environment:
+      # Env delivery: env is fixed for the container's lifetime, so a secret
+      # rotation needs `docker compose up -d --force-recreate` (or `restart`
+      # after changing the value). For hot reload, bind-mount a key file and
+      # set `secretFile: /opt/cerebro/conf/session-key` in
+      # deploy/docker/conf/application.yaml instead of CEREBRO_SECRET.
       CEREBRO_SECRET: ${CEREBRO_SECRET:?CEREBRO_SECRET must be set (e.g. openssl rand -hex 32)}
       # Auth overrides (uncomment as needed):
       # AUTH_TYPE: basic

@@ -129,7 +129,7 @@ func TestMultiClientDetectsAndDispatchesOpenSearch(t *testing.T) {
 	srv := newFakeOS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestMultiClientDetectsAndDispatchesElasticsearch(t *testing.T) {
 	srv := newFakeES(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestConfiguredTypeWins(t *testing.T) {
 	srv := newFakeES(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestConfiguredTypeWins(t *testing.T) {
 }
 
 func TestDetectionFailureFallsBackToElasticsearch(t *testing.T) {
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestOSEngineRequestBuilding(t *testing.T) {
 	srv := newFakeOS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestOSEngineNon2xxPassthrough(t *testing.T) {
 	srv := newFakeOS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -413,7 +413,7 @@ func TestMultiClientSelfSignedTLSOpenSearch(t *testing.T) {
 	srv := newFakeOSTLS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -458,7 +458,7 @@ func TestMultiClientSelfSignedTLSElasticsearch(t *testing.T) {
 	srv := newFakeESTLS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -512,7 +512,7 @@ func TestOSEngineClusterStateMetricsAndCatMasterFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(handler))
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -539,7 +539,7 @@ func TestOSEngineNewEndpointPaths(t *testing.T) {
 	srv := newFakeOS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -615,7 +615,7 @@ func TestOSEngineBodylessRequestsHaveNoContentType(t *testing.T) {
 	srv := newFakeOS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -662,7 +662,7 @@ func TestOSEngineCommaSeparatedIndexActions(t *testing.T) {
 	srv := newFakeOS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -702,7 +702,7 @@ func TestOSEngineAllocationExplain(t *testing.T) {
 	srv := newFakeOS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -851,7 +851,7 @@ func fetchResourceUsage(t *testing.T, status int, body string) (*domain.Response
 	}))
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}
@@ -954,7 +954,7 @@ func TestOSEngineNodesResourceUsageStats(t *testing.T) {
 	srv := newFakeOS(t, &rec)
 	defer srv.Close()
 
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}

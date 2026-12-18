@@ -1,8 +1,15 @@
 # Cerebro compose config.
-# `hosts` edits reload automatically without `docker compose restart`; other
-# settings still require a restart. Probe/healthcheck paths below assume the
+# `hosts`, `es.gzip`, `rest.history.size` and `auth.settings.*` edits reload
+# automatically without `docker compose restart`. `basePath`, `data.path` and
+# `auth.type` still require a restart. Probe/healthcheck paths below assume the
 # default basePath: "/". If you change basePath, update the Dockerfile
 # HEALTHCHECK and any probes too.
+#
+# Secrets: CEREBRO_SECRET/BASIC_AUTH_PWD/LDAP_BIND_PWD env vars win over this
+# file, and env changes need a container restart. To hot-reload the session key
+# (or auth passwords), bind-mount a key file and set:
+#   secretFile: /opt/cerebro/conf/session-key
+# instead of exporting CEREBRO_SECRET.
 secret: ""              # overridden by CEREBRO_SECRET env var (see docker-compose.yml)
 basePath: "/"
 data:

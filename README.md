@@ -55,21 +55,58 @@ See the file itself for the full list and comments.
 
 ## Configuration reload
 
-Cerebro watches its configuration directory and hot-reloads `hosts[]` without a
-restart. The rest of the settings are captured at startup.
+Cerebro watches its configuration **directory** and hot-reloads every setting
+that is safe to swap live, so most edits need no restart:
 
 | Reloads live | Requires a restart |
 |---|---|
-| `hosts[]` (`host`, `name`, `type`, `auth.username`, `auth.password`, `headers-whitelist`) | `secret`, `basePath`, `data.path`, `rest.history.size`, `es.gzip`, `auth.type`, `auth.settings.*`, `--port` |
+| `hosts[]` (`host`, `name`, `type`, `auth.username`, `auth.password`, `headers-whitelist`) | `basePath` |
+| `es.gzip` | `data.path` |
+| `rest.history.size` | `auth.type` |
+| `secret` — via `secretFile`, unless `CEREBRO_SECRET` is set | `--port`, `--config`, `--config-watch*` |
+| `auth.settings.*` (including `password`/`bind-pw`) — unless `BASIC_AUTH_PWD`/`LDAP_BIND_PWD` is set | |
 
-Restart-only settings are bound to listeners, route registration, the SQLite
-WAL handle, HTTP transports, or session-cookie authentication, so changing them
-live would be unsafe. When a reload contains such a change, Cerebro applies the
-`hosts` change and logs a `WARN` naming the fields that need a restart (never
-their values).
+Restart-only settings are bound to route registration (`basePath`), the SQLite
+WAL handle (`data.path`), the auth implementation and the startup fail-fast
+check (`auth.type`), or the process/HTTP listener (flags), so changing them
+live would be unsafe. On a reload containing such a change Cerebro applies the
+reloadable fields, keeps the last-known-good values for the rest, and logs a
+`WARN` naming the fields that need a restart (never their values). The names
+are also exposed as `restartPending` on `GET /config/status`.
 
-Precedence is CLI flags > environment variables > `application.yaml`. `hosts`
-has no env binding and is always read from the YAML file.
+### Delivering credentials as files
+
+`secret`, `auth.settings.password` and `auth.settings.bind-pw` can be read from
+files instead of the YAML/env:
+
+```yaml
+secretFile: "/opt/cerebro/conf/session-key"          # CEREBRO_SECRET_FILE
+auth:
+  settings:
+    password-file: "/opt/cerebro/conf/basic-auth-password"  # BASIC_AUTH_PWD_FILE
+    bind-pw-file: "/opt/cerebro/conf/ldap-bind-password"    # LDAP_BIND_PWD_FILE
+```
+
+Relative paths resolve against the config file's directory, trailing newlines
+are trimmed, and an unreadable file is a parse error (the reload then keeps the
+last-known-good configuration, like invalid YAML). This is how a Kubernetes
+Secret can be hot-reloaded: kubelet updates the projected volume, the watcher
+fires, and the new value is used on the next request. The shipped Helm chart
+(`secret.mountAsVolume: true`) and raw manifests do exactly that.
+
+Precedence is CLI flags > environment variables > files > `application.yaml`.
+An env-delivered credential therefore wins over its `*File` counterpart: with
+`CEREBRO_SECRET` set, a `secretFile` (or a `secret:` edit) is inert, and
+changing the Secret rolls the pod because env is part of the pod spec. Remove
+the env var to make the file authoritative. `hosts` has no env binding and is
+always read from the YAML file.
+
+Session-key rotation invalidates all existing sessions by design (the cookie
+HMAC key changes): Cerebro logs `WARN` "session signing key changed; existing
+sessions are invalidated" and clients are redirected to `/login`. `auth.type`
+changes never apply live — restart for those.
+
+### Verifying a reload
 
 Latency:
 
@@ -79,22 +116,31 @@ Latency:
   `configMapAndSecretChangeDetectionStrategy` cache), and the 30 s polling
   fallback may add up to one interval.
 
-On Kubernetes, mount the configuration **directory** (`/opt/cerebro/conf`), not
-a single file via `subPath`: kubelet does not update `subPath` mounts when a
-ConfigMap changes. The shipped raw manifest, Helm chart, and operator all use a
-`projected` volume without `subPath` for this reason.
-
-Verify a reload with `msg="configuration reloaded"` in the logs, or inspect the
-live host list:
+`GET /config/status` is public (no session) and returns the live state without
+any secrets:
 
 ```sh
-curl -s http://localhost:9000/connect/hosts
+curl -s http://localhost:9000/config/status
+# {"status":200,"body":{"generation":2,"digest":"…","loadedAt":"…","hostsCount":2,
+#  "esGzip":true,"restHistorySize":50,"authType":"basic"}}
 ```
+
+`generation` increments per applied snapshot, `restartPending` lists the fields
+that changed but need a restart, and the reloadable values (`esGzip`,
+`restHistorySize`, `authType`) show what is in effect. The configured host list
+is at `GET /connect/hosts`, and each reload logs `msg="configuration reloaded"`.
 
 Trigger an immediate reload with `kill -HUP <pid>`. Disable background watching
 with `--config-watch=false` (`CEREBRO_CONFIG_WATCH=false`), or change the polling
 interval with `--config-watch-interval` (`CEREBRO_CONFIG_WATCH_INTERVAL`; `0`
-disables polling). On Kubernetes, force a restart for restart-only changes with:
+disables polling).
+
+On Kubernetes, mount the configuration **directory** (`/opt/cerebro/conf`), not
+a single file via `subPath`: kubelet does not update `subPath` mounts when a
+ConfigMap or Secret changes. The shipped raw manifest, Helm chart, and operator
+all use a `projected` volume (ConfigMap + Secret) without `subPath` for this
+reason, and no config-checksum pod annotation, which would roll the pod instead.
+Restart-only changes still need:
 
 ```sh
 kubectl rollout restart deployment/cerebro
