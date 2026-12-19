@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 
 	"cerebro/internal/auth"
 	"cerebro/internal/config"
@@ -422,8 +422,8 @@ func TestRestartFlagDefaultsOn(t *testing.T) {
 		if !bf.Value {
 			t.Error("restart-on-config-change must default to true")
 		}
-		if len(bf.EnvVars) != 1 || bf.EnvVars[0] != "CEREBRO_RESTART_ON_CONFIG_CHANGE" {
-			t.Errorf("EnvVars = %#v, want [CEREBRO_RESTART_ON_CONFIG_CHANGE]", bf.EnvVars)
+		if envKeys := bf.Sources.EnvKeys(); len(envKeys) != 1 || envKeys[0] != "CEREBRO_RESTART_ON_CONFIG_CHANGE" {
+			t.Errorf("env sources = %#v, want [CEREBRO_RESTART_ON_CONFIG_CHANGE]", envKeys)
 		}
 		return
 	}

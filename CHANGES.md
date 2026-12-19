@@ -37,6 +37,29 @@ Cerebro Releases
   exits with 75, the restarted process starts clean, and
   `--restart-on-config-change=false` only reports `restartPending`.
 
+#### Dependencies
+
+- Go: every direct module bumped, including the breaking `0.x` and
+  `v2`→`v3` moves — Hertz `v0.9.5`→`v0.10.6` (with netpoll `v0.7`,
+  goccy/go-json `v0.12`, sonic `v1.16`), `urfave/cli` `v2.27`→`v3.16`
+  (flags now use `Sources`/`cli.EnvVars`), viper `v1.19`→`v1.21`,
+  go-elasticsearch `v9.5`→`v9.6`, modernc.org/sqlite `v1.38`→`v1.64`,
+  fsnotify `v1.7`→`v1.10`, logrus `v1.9`→`v1.10`,
+  go-ldap `v3.4.8`→`v3.4.15`.
+- Frontend: all npm packages moved to their latest majors — Nuxt `4.6`→`4.7`,
+  `@nuxt/ui` `4.11`→`4.13`, Vue `3.5.43`→`3.5.48`, Vite `5`→`8`,
+  Vitest `1`→`5`, ESLint `9`→`10` with `@nuxt/eslint` `0.3`→`1.17`,
+  TypeScript `5.9`→`7`, `vue-tsc` `2`→`3`, jsdom `24`→`31`,
+  `@vitejs/plugin-vue` `5`→`6`, plus the CodeMirror, `chart.js`,
+  `vue-chartjs`, `@vue/test-utils` and `@iconify-json/lucide` updates.
+  `vitest.config.ts` uses `import.meta.dirname` (Vite 8 config loader), and the
+  navbar logo `src` is bound so Vite 8 no longer inlines the public asset.
+- Dagger module: dependency bump (`dagger.io/dagger` unchanged,
+  `github.com/dagger/otel-go` `1.43`→`1.47`, gqlparser `2.5.36`→`2.5.67`,
+  OTel `1.45`→`1.48`, grpc `1.79`→`1.86`); the `replace` pins that held the
+  OTel log modules at `v0.16.0` are gone since the whole OTel tree is now
+  consistent.
+
 ### Pre-rewrite history (v0.1.0 - v0.9.4)
 
 Cerebro was originally written in Scala, Play Framework and AngularJS. The release notes

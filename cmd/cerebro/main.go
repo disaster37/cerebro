@@ -10,7 +10,7 @@ import (
 	"syscall"
 
 	"github.com/sirupsen/logrus"
-	"github.com/urfave/cli/v2"
+	"github.com/urfave/cli/v3"
 
 	"cerebro/internal/auth"
 	"cerebro/internal/config"
@@ -36,14 +36,14 @@ var errRestartRequired = errors.New("restart-required configuration change detec
 var exitProcess = os.Exit
 
 func main() {
-	if err := newApp().Run(os.Args); err != nil {
+	if err := newApp().Run(context.Background(), os.Args); err != nil {
 		exitOnError(err)
 	}
 }
 
 // newApp builds the CLI application (extracted so tests can inspect the flag set).
-func newApp() *cli.App {
-	return &cli.App{
+func newApp() *cli.Command {
+	return &cli.Command{
 		Name:  "cerebro",
 		Usage: "Elasticsearch admin web tool",
 		Flags: []cli.Flag{
@@ -58,25 +58,25 @@ func newApp() *cli.App {
 				Aliases: []string{"p"},
 				Value:   9000,
 				Usage:   "HTTP port to listen on",
-				EnvVars: []string{"CEREBRO_PORT"},
+				Sources: cli.EnvVars("CEREBRO_PORT"),
 			},
 			&cli.BoolFlag{
 				Name:    "config-watch",
 				Value:   true,
 				Usage:   "Watch configuration file for changes and hot-reload reloadable settings (hosts, es.gzip, rest.history.size, secret/auth.settings when file-delivered)",
-				EnvVars: []string{"CEREBRO_CONFIG_WATCH"},
+				Sources: cli.EnvVars("CEREBRO_CONFIG_WATCH"),
 			},
 			&cli.BoolFlag{
 				Name:    "restart-on-config-change",
 				Value:   true,
 				Usage:   "Exit with code 75 (after graceful shutdown) when a config reload changes a restart-required field (basePath, data.path, auth.type), so the container supervisor restarts the process with the new config; set false to only log and expose restartPending",
-				EnvVars: []string{"CEREBRO_RESTART_ON_CONFIG_CHANGE"},
+				Sources: cli.EnvVars("CEREBRO_RESTART_ON_CONFIG_CHANGE"),
 			},
 			&cli.DurationFlag{
 				Name:    "config-watch-interval",
 				Value:   config.DefaultPollInterval,
 				Usage:   "Polling fallback interval for configuration file changes (0 disables polling)",
-				EnvVars: []string{"CEREBRO_CONFIG_WATCH_INTERVAL"},
+				Sources: cli.EnvVars("CEREBRO_CONFIG_WATCH_INTERVAL"),
 			},
 		},
 		Action: run,
@@ -100,7 +100,7 @@ func exitCodeForErr(err error) int {
 	return 1
 }
 
-func run(c *cli.Context) error {
+func run(ctx context.Context, c *cli.Command) error {
 	pollInterval := c.Duration("config-watch-interval")
 	if pollInterval < 0 {
 		return fmt.Errorf("--config-watch-interval must be >= 0 (got %s)", pollInterval)
@@ -214,7 +214,7 @@ func run(c *cli.Context) error {
 		DataStreams:     service.NewDataStreamsService(esClient, esClient),
 	}
 
-	watchCtx, watchCancel := context.WithCancel(context.Background())
+	watchCtx, watchCancel := context.WithCancel(ctx)
 	defer watchCancel()
 	if c.Bool("config-watch") {
 		go mgr.Watch(watchCtx, log)
