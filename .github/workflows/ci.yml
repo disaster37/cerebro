@@ -20,7 +20,7 @@ jobs:
       - name: Run pipeline
         uses: dagger/dagger-for-github@f599d88d336fdf06f01f9bd24b6339954f7ba3e2 # v6.15.1
         with:
-          version: 0.21.7 # must be >= engineVersion in dagger/dagger.json (v0.20.8)
+          version: 0.21.12 # must be >= engineVersion in dagger/dagger.json (v0.21.12); 0.21.12 adds Go 1.27 support
           module: dagger
           verb: call
           args: all --src=. -o dist
