@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -428,4 +429,81 @@ func TestRestartFlagDefaultsOn(t *testing.T) {
 		return
 	}
 	t.Fatal("restart-on-config-change flag is not registered")
+}
+
+// runWithCapturedFlags exercises the full cli v3 parse pipeline (Sources /
+// cli.EnvVars included) against newApp with the Action swapped for a value
+// capturer, so the CEREBRO_* environment contract is regression-tested at
+// runtime, not just by inspecting the flag set.
+func runWithCapturedFlags(t *testing.T, args []string) (port int, watch, restart bool, interval time.Duration, err error) {
+	t.Helper()
+	app := newApp()
+	app.Action = func(ctx context.Context, c *cli.Command) error {
+		port = c.Int("port")
+		watch = c.Bool("config-watch")
+		restart = c.Bool("restart-on-config-change")
+		interval = c.Duration("config-watch-interval")
+		return nil
+	}
+	err = app.Run(context.Background(), args)
+	return
+}
+
+func TestEnvVarSourcesSetFlags(t *testing.T) {
+	t.Setenv("CEREBRO_PORT", "9999")
+	t.Setenv("CEREBRO_CONFIG_WATCH", "false")
+	t.Setenv("CEREBRO_RESTART_ON_CONFIG_CHANGE", "false")
+	t.Setenv("CEREBRO_CONFIG_WATCH_INTERVAL", "45s")
+
+	port, watch, restart, interval, err := runWithCapturedFlags(t, []string{"cerebro"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if port != 9999 {
+		t.Errorf("port = %d, want 9999 from CEREBRO_PORT", port)
+	}
+	if watch {
+		t.Error("config-watch = true, want false from CEREBRO_CONFIG_WATCH=false")
+	}
+	if restart {
+		t.Error("restart-on-config-change = true, want false from CEREBRO_RESTART_ON_CONFIG_CHANGE=false")
+	}
+	if interval != 45*time.Second {
+		t.Errorf("config-watch-interval = %s, want 45s from CEREBRO_CONFIG_WATCH_INTERVAL", interval)
+	}
+}
+
+func TestEnvVarSourcesDefaultWhenUnset(t *testing.T) {
+	port, watch, restart, interval, err := runWithCapturedFlags(t, []string{"cerebro"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if port != 9000 {
+		t.Errorf("port = %d, want default 9000", port)
+	}
+	if !watch || !restart {
+		t.Errorf("config-watch/restart-on-config-change = %v/%v, want true/true defaults", watch, restart)
+	}
+	if interval != config.DefaultPollInterval {
+		t.Errorf("config-watch-interval = %s, want default %s", interval, config.DefaultPollInterval)
+	}
+}
+
+func TestFlagOverridesEnvVarSource(t *testing.T) {
+	t.Setenv("CEREBRO_PORT", "9999")
+	port, _, _, _, err := runWithCapturedFlags(t, []string{"cerebro", "--port", "7777"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if port != 7777 {
+		t.Errorf("port = %d, want 7777: an explicit flag must beat the env source", port)
+	}
+}
+
+func TestInvalidEnvVarSourceFailsRun(t *testing.T) {
+	t.Setenv("CEREBRO_CONFIG_WATCH", "bogus")
+	_, _, _, _, err := runWithCapturedFlags(t, []string{"cerebro"})
+	if err == nil {
+		t.Fatal("Run succeeded with CEREBRO_CONFIG_WATCH=bogus, want a parse error")
+	}
 }

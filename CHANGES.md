@@ -49,9 +49,12 @@ Cerebro Releases
 - Frontend: all npm packages moved to their latest majors — Nuxt `4.6`→`4.7`,
   `@nuxt/ui` `4.11`→`4.13`, Vue `3.5.43`→`3.5.48`, Vite `5`→`8`,
   Vitest `1`→`5`, ESLint `9`→`10` with `@nuxt/eslint` `0.3`→`1.17`,
-  TypeScript `5.9`→`7`, `vue-tsc` `2`→`3`, jsdom `24`→`31`,
+  TypeScript `5.9`→`7`, jsdom `24`→`31`,
   `@vitejs/plugin-vue` `5`→`6`, plus the CodeMirror, `chart.js`,
   `vue-chartjs`, `@vue/test-utils` and `@iconify-json/lucide` updates.
+  `vue-tsc` is dropped as a direct devDependency: it cannot run against
+  TypeScript 7's restructured package and no gate typechecks (it still
+  arrives transitively as Nuxt's optional peer).
   `vitest.config.ts` uses `import.meta.dirname` (Vite 8 config loader), and the
   navbar logo `src` is bound so Vite 8 no longer inlines the public asset.
 - Dagger module: dependency bump (`dagger.io/dagger` unchanged,
