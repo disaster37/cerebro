@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol"
@@ -30,8 +31,29 @@ func newSecureCookie(secret string) *securecookie.SecureCookie {
 	return sc
 }
 
-func AuthMiddleware(svc domain.AuthService, secret string) app.HandlerFunc {
-	sc := newSecureCookie(secret)
+// secretCodec caches one SecureCookie per secret value. Rotation (a reload
+// changing `secret`) rebuilds it on the next request, so old cookies fail to
+// decode and are treated as unauthenticated instead of panicking.
+type secretCodec struct {
+	mu     sync.Mutex
+	secret string
+	sc     *securecookie.SecureCookie
+}
+
+func (c *secretCodec) get(secret string) *securecookie.SecureCookie {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sc == nil || c.secret != secret {
+		c.secret = secret
+		c.sc = newSecureCookie(secret)
+	}
+	return c.sc
+}
+
+// AuthMiddleware enforces a valid session cookie when svc is enabled.
+// secretFn is read per request so the signing key hot-reloads.
+func AuthMiddleware(svc domain.AuthService, secretFn func() string) app.HandlerFunc {
+	codec := &secretCodec{}
 
 	return func(ctx context.Context, c *app.RequestContext) {
 		if !svc.IsEnabled() {
@@ -39,7 +61,7 @@ func AuthMiddleware(svc domain.AuthService, secret string) app.HandlerFunc {
 			return
 		}
 
-		if username, ok := decodeSessionCookie(sc, c); ok {
+		if username, ok := decodeSessionCookie(codec.get(secretFn()), c); ok {
 			c.Set("user", &domain.User{Name: username})
 			c.Next(ctx)
 			return

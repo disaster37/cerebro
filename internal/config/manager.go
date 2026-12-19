@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -23,13 +24,18 @@ const (
 	DefaultPollInterval = 30 * time.Second
 )
 
-// Snapshot is an immutable, fully validated configuration snapshot.
+// Snapshot is an immutable, fully validated configuration snapshot. Consumers
+// must treat Config and Hosts as read-only: a reload swaps the whole Snapshot
+// atomically instead of mutating it.
 type Snapshot struct {
 	Config     *Config
 	Hosts      *Hosts
 	Digest     [32]byte
 	Generation uint64
 	LoadedAt   time.Time
+	// RestartPending names the fields that changed but need a restart (never
+	// their values). nil on the initial snapshot.
+	RestartPending []string
 }
 
 // ManagerOption customizes a Manager.
@@ -59,7 +65,8 @@ func WithFSNotify(enabled bool) ManagerOption {
 	return func(m *Manager) { m.fsnotifyOn = enabled }
 }
 
-// WithOnReload registers a callback invoked when hosts change on reload.
+// WithOnReload registers a callback invoked after every applied configuration
+// change (the callback decides which changes it cares about).
 func WithOnReload(fn func(prev, next *Snapshot)) ManagerOption {
 	return func(m *Manager) { m.onReload = fn }
 }
@@ -113,7 +120,7 @@ func NewManager(path string, opts ...ManagerOption) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", absPath, err)
 	}
-	cfg, err := parseConfigBytes(raw)
+	cfg, refs, err := parseConfigBytes(raw, m.dir)
 	if err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", absPath, err)
 	}
@@ -125,11 +132,36 @@ func NewManager(path string, opts ...ManagerOption) (*Manager, error) {
 	m.current.Store(&Snapshot{
 		Config:     cfg,
 		Hosts:      hosts,
-		Digest:     sha256.Sum256(raw),
+		Digest:     digestConfig(raw, refs),
 		Generation: 1,
 		LoadedAt:   time.Now().UTC(),
 	})
 	return m, nil
+}
+
+// digestConfig hashes the config file bytes together with the exact bytes of
+// every resolved credential file (length-prefixed), so a Secret-file-only
+// change still yields a new digest and triggers a reload. The refs come from
+// the same parse that produced the snapshot's values: hashing bytes from a
+// second, later read of the files would let a kubelet ..data symlink swap
+// land between the reads and pin a digest that matches content the snapshot
+// does not hold — and such a snapshot would never look stale again.
+func digestConfig(raw []byte, refs []fileRef) [32]byte {
+	h := sha256.New()
+	writeChunk := func(chunk []byte) {
+		var length [8]byte
+		binary.BigEndian.PutUint64(length[:], uint64(len(chunk)))
+		h.Write(length[:])
+		h.Write(chunk)
+	}
+	writeChunk(raw)
+	for _, ref := range refs {
+		writeChunk([]byte(ref.path))
+		writeChunk(ref.content)
+	}
+	var digest [32]byte
+	copy(digest[:], h.Sum(nil))
+	return digest
 }
 
 // Snapshot returns the current immutable snapshot.
@@ -152,13 +184,12 @@ func (m *Manager) Reload() (bool, error) {
 		return false, err
 	}
 
-	digest := sha256.Sum256(raw)
 	prev := m.current.Load()
-	if prev != nil && digest == prev.Digest {
-		return false, nil
-	}
-
-	cfg, err := parseConfigBytes(raw)
+	// Parse first, reading every referenced credential file exactly once: the
+	// digest below must be computed from the same bytes that produced cfg, or
+	// a kubelet ..data symlink swap landing between two reads of the same file
+	// could pin a snapshot whose digest matches content it does not hold.
+	cfg, refs, err := parseConfigBytes(raw, m.dir)
 	if err != nil {
 		m.log.WithError(err).WithField("path", m.absPath).Error("configuration reload failed; keeping previous snapshot")
 		return false, err
@@ -167,6 +198,10 @@ func (m *Manager) Reload() (bool, error) {
 	if err != nil {
 		m.log.WithError(err).WithField("path", m.absPath).Error("configuration reload failed; keeping previous snapshot")
 		return false, err
+	}
+	digest := digestConfig(raw, refs)
+	if prev != nil && digest == prev.Digest {
+		return false, nil
 	}
 
 	next := &Snapshot{
@@ -179,6 +214,7 @@ func (m *Manager) Reload() (bool, error) {
 	if prev != nil {
 		next.Generation = prev.Generation + 1
 	}
+	next.RestartPending = restartOnlyDiff(prevConfig(prev), next.Config)
 	m.current.Store(next)
 
 	if prev == nil {
@@ -186,17 +222,24 @@ func (m *Manager) Reload() (bool, error) {
 	}
 
 	hostsDiff := DiffHosts(prev.Hosts, next.Hosts)
-	restartFields := restartOnlyDiff(prev.Config, next.Config)
 
-	if !hostsDiff.IsEmpty() && m.onReload != nil {
+	if m.onReload != nil {
 		m.onReload(prev, next)
 	}
 
 	if len(prev.Hosts.GetHostNames()) > 0 && len(next.Hosts.GetHostNames()) == 0 {
 		m.log.WithField("prev_hosts_count", len(prev.Hosts.GetHostNames())).Warn("reloaded configuration removed all previously configured hosts")
 	}
-	if len(restartFields) > 0 {
-		m.log.WithField("fields", restartFields).Warn("configuration change to non-reloadable field(s) requires restart; reloadable fields were applied")
+	if len(next.RestartPending) > 0 {
+		m.log.WithField("fields", next.RestartPending).Warn("configuration change to non-reloadable field(s) requires restart; reloadable fields were applied")
+	}
+	// Rotation inherently invalidates existing sessions: say so loudly, but
+	// never log the key itself.
+	if prev.Config.Secret != next.Config.Secret {
+		m.log.Warn("session signing key changed; existing sessions are invalidated")
+	}
+	if prev.Config.Auth.Settings != next.Config.Auth.Settings && prev.Config.Auth.Type == next.Config.Auth.Type {
+		m.log.Warn("auth.settings reloaded; the new settings apply from the next login")
 	}
 
 	m.log.WithFields(logrus.Fields{
@@ -347,6 +390,65 @@ func (m *Manager) GetHostNames() []string {
 		return []string{}
 	}
 	return snap.Hosts.GetHostNames()
+}
+
+// Secret returns the current session signing key ("" when unavailable).
+func (m *Manager) Secret() string {
+	if snap := m.Snapshot(); snap != nil {
+		return snap.Config.Secret
+	}
+	return ""
+}
+
+// ESGzip returns the current es.gzip setting (Accept-Encoding policy).
+func (m *Manager) ESGzip() bool {
+	if snap := m.Snapshot(); snap != nil {
+		return snap.Config.ESGzip
+	}
+	return false
+}
+
+// RestHistorySize returns the current rest.history.size trim bound.
+func (m *Manager) RestHistorySize() int {
+	if snap := m.Snapshot(); snap != nil {
+		return snap.Config.RestHistorySize
+	}
+	return 0
+}
+
+// AuthConfig returns a copy of the current authentication configuration.
+func (m *Manager) AuthConfig() AuthConfig {
+	if snap := m.Snapshot(); snap != nil {
+		return snap.Config.Auth
+	}
+	return AuthConfig{}
+}
+
+// ConfigStatus returns the secret-free live configuration status served by
+// GET /config/status.
+func (m *Manager) ConfigStatus() domain.ConfigStatus {
+	snap := m.Snapshot()
+	if snap == nil {
+		return domain.ConfigStatus{}
+	}
+	return domain.ConfigStatus{
+		Generation:      snap.Generation,
+		Digest:          fmt.Sprintf("%x", snap.Digest[:]),
+		LoadedAt:        snap.LoadedAt,
+		HostsCount:      len(snap.Hosts.GetHostNames()),
+		ESGzip:          snap.Config.ESGzip,
+		RestHistorySize: snap.Config.RestHistorySize,
+		AuthType:        snap.Config.Auth.Type,
+		RestartPending:  snap.RestartPending,
+	}
+}
+
+// prevConfig returns the snapshot's config, or nil for the first load.
+func prevConfig(snap *Snapshot) *Config {
+	if snap == nil {
+		return nil
+	}
+	return snap.Config
 }
 
 func isRelevantEvent(event fsnotify.Event, base string) bool {

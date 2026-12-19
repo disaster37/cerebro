@@ -45,7 +45,7 @@ func newNavbarHandlers(t *testing.T, fake *fakeElastic) *Handlers {
 		Hosts:  hosts,
 		Navbar: service.NewNavbarService(fake),
 		Log:    logrus.New(),
-		Secret: "test-secret",
+		Secret: staticSecret("test-secret"),
 	}
 }
 

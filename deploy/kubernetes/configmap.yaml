@@ -8,15 +8,25 @@ metadata:
     app.kubernetes.io/name: cerebro
 data:
   application.yaml: |
-    # Cerebro config. The session secret is NOT stored here: it is injected
-    # via the CEREBRO_SECRET env var from the cerebro-secret Secret (see
-    # secret.yaml). `hosts` changes propagate automatically within ~10-90 s
-    # (kubelet volume sync) and are hot-reloaded by Cerebro without a pod
-    # restart. Changes to restart-only settings (secret, basePath, data.path,
-    # rest.history.size, es.gzip, auth.*) or to cerebro-secret still require
-    # `kubectl -n cerebro rollout restart deployment/cerebro`.
+    # Cerebro config. Credentials are NOT stored here and are NOT injected as
+    # env vars: the cerebro-secret Secret (see secret.yaml) is projected into
+    # /opt/cerebro/conf and read through the *File keys below, so editing the
+    # Secret hot-reloads like an edit to this ConfigMap.
+    #
+    # Hot-reloaded without a pod restart (~10-90 s kubelet volume sync, plus
+    # the content-hash polling fallback):
+    #   hosts[], es.gzip, rest.history.size, auth.settings.*,
+    #   secret (via secretFile), auth.settings.password (via password-file),
+    #   auth.settings.bind-pw (via bind-pw-file)
+    # Restart-required (basePath, data.path, auth.type): cerebro detects these on
+    # reload, exits with code 75, and restartPolicy: Always restarts the pod with
+    # the new config; `kubectl -n cerebro rollout restart deployment/cerebro`
+    # remains the manual fallback when running with --restart-on-config-change=false.
+    # Inspect the live state at GET /config/status (restartPending lists fields).
     # Probe/healthcheck paths assume the default basePath: "/".
     secret: ""
+    # Session signing key, read from the projected cerebro-secret key.
+    secretFile: /opt/cerebro/conf/session-key
     basePath: "/"
     data:
       path: /data/cerebro.db
@@ -29,13 +39,17 @@ data:
       type: ""
       settings:
         username: ""
-        # password: set via BASIC_AUTH_PWD env var from the Secret — do NOT put credentials in ConfigMap
+        # password: read from the projected Secret key (never put credentials
+        # in this ConfigMap). Uncomment when auth.type == basic:
+        # password-file: /opt/cerebro/conf/basic-auth-password
         url: ""
         base-dn: ""
         method: "simple"
         user-template: "uid=%s,%s"
         bind-dn: ""
-        # bind-pw: set via LDAP_BIND_PWD env var from the Secret — do NOT put credentials in ConfigMap
+        # bind-pw: read from the projected Secret key (never put credentials in
+        # this ConfigMap). Uncomment when auth.type == ldap:
+        # bind-pw-file: /opt/cerebro/conf/ldap-bind-password
         group-search:
           base-dn: ""
           user-attr: ""

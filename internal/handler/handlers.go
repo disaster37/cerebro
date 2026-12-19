@@ -19,14 +19,29 @@ type HostResolver interface {
 	GetHostNames() []string
 }
 
+// SecretProvider returns the current session signing key. Satisfied by
+// *config.Manager, so the key hot-reloads without handler importing config.
+type SecretProvider interface {
+	Secret() string
+}
+
+// ConfigStatusProvider reports the live configuration status. Satisfied by
+// *config.Manager.
+type ConfigStatusProvider interface {
+	ConfigStatus() domain.ConfigStatus
+}
+
 // Handlers is the aggregate HTTP adapter: auth/host/session plumbing plus
 // one field per feature service. The feature methods are one-liner
 // delegations to the services via process.
 type Handlers struct {
-	Auth   domain.AuthService
+	Auth domain.AuthService // *auth.DynamicAuthService in production
+	// Hosts, Secret and Config are live providers backed by *config.Manager,
+	// so hosts, the session key and the status payload hot-reload.
 	Hosts  HostResolver
+	Secret SecretProvider
+	Config ConfigStatusProvider
 	Log    *logrus.Logger
-	Secret string
 
 	Connect         *service.ConnectService
 	Overview        *service.OverviewService

@@ -47,7 +47,7 @@ func TestFlavorCacheNotPoisonedByStaleRepopulation(t *testing.T) {
 	})
 
 	m := &MultiClient{
-		transport: newTargetTransport(&http.Client{Transport: fake}, false),
+		transport: newTargetTransport(&http.Client{Transport: fake}, func() bool { return false }),
 		flavors:   newFlavorCache(flavorTTL),
 		log:       logrus.New(),
 	}
@@ -192,7 +192,7 @@ func TestFlavorCacheConcurrent(t *testing.T) {
 }
 
 func TestMultiClientClearFlavorCache(t *testing.T) {
-	m, err := NewMultiClient(false)
+	m, err := NewMultiClient(func() bool { return false })
 	if err != nil {
 		t.Fatalf("NewMultiClient: %v", err)
 	}

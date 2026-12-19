@@ -36,7 +36,7 @@ func TestTargetTransportRewritesHost(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tt := newTargetTransport(&http.Client{}, false)
+	tt := newTargetTransport(&http.Client{}, func() bool { return false })
 	target := newTestTarget(t, srv.URL, nil, nil, "")
 	req, _ := http.NewRequestWithContext(withTarget(context.Background(), target), http.MethodGet, "/_cluster/health?pretty=true", nil)
 	resp, err := tt.RoundTrip(req)
@@ -60,7 +60,7 @@ func TestTargetTransportBasicAuth(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tt := newTargetTransport(&http.Client{}, false)
+	tt := newTargetTransport(&http.Client{}, func() bool { return false })
 	target := newTestTarget(t, srv.URL, &domain.ESAuth{Username: "u", Password: "p"}, nil, "")
 	req, _ := http.NewRequestWithContext(withTarget(context.Background(), target), http.MethodGet, "/", nil)
 	resp, err := tt.RoundTrip(req)
@@ -82,7 +82,7 @@ func TestTargetTransportForwardedHeaders(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tt := newTargetTransport(&http.Client{}, false)
+	tt := newTargetTransport(&http.Client{}, func() bool { return false })
 	target := newTestTarget(t, srv.URL, nil, []domain.KeyValue{
 		{Key: "x-proxy-user", Value: "alice"},
 		{Key: "x-existing", Value: "should-not-overwrite"},
@@ -120,7 +120,7 @@ func TestTargetTransportGzipRule(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			tt := newTargetTransport(&http.Client{}, tc.gzip)
+			tt := newTargetTransport(&http.Client{}, func() bool { return tc.gzip })
 			target := newTestTarget(t, srv.URL, nil, nil, "")
 			req, _ := http.NewRequestWithContext(withTarget(context.Background(), target), http.MethodGet, "/", nil)
 			resp, err := tt.RoundTrip(req)
@@ -142,8 +142,53 @@ func TestTargetTransportGzipRule(t *testing.T) {
 	}
 }
 
+// TestTargetTransportGzipProviderTogglesMidClient pins that es.gzip is read per
+// request: flipping the provider changes the next request's Accept-Encoding
+// without rebuilding the transport (i.e. it hot-reloads).
+func TestTargetTransportGzipProviderTogglesMidClient(t *testing.T) {
+	var mu sync.Mutex
+	var gotAE []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAE = append(gotAE, r.Header.Get("Accept-Encoding"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	gzip := true
+	tt := newTargetTransport(&http.Client{}, func() bool { return gzip })
+	target := newTestTarget(t, srv.URL, nil, nil, "")
+
+	send := func() {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(withTarget(context.Background(), target), http.MethodGet, "/", nil)
+		resp, err := tt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip: %v", err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	send() // gzip=true: header deleted, Go's transport may add "gzip"
+	gzip = false
+	send() // gzip=false: explicit identity
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotAE) != 2 {
+		t.Fatalf("requests = %d, want 2", len(gotAE))
+	}
+	if gotAE[0] != "" && gotAE[0] != "gzip" {
+		t.Errorf("first Accept-Encoding = %q, want empty or gzip", gotAE[0])
+	}
+	if gotAE[1] != "identity" {
+		t.Errorf("second Accept-Encoding = %q, want identity (provider flipped mid-client)", gotAE[1])
+	}
+}
+
 func TestTargetTransportMissingTarget(t *testing.T) {
-	tt := newTargetTransport(&http.Client{}, false)
+	tt := newTargetTransport(&http.Client{}, func() bool { return false })
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	_, err := tt.RoundTrip(req)
 	if err == nil {
@@ -165,7 +210,7 @@ func TestTargetTransportSelfSignedTLS(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tt := newTargetTransport(&http.Client{Timeout: 5 * time.Second}, false)
+	tt := newTargetTransport(&http.Client{Timeout: 5 * time.Second}, func() bool { return false })
 	target := newTestTarget(t, srv.URL, nil, nil, "")
 
 	do := func(trust bool) (*http.Response, error) {
@@ -211,7 +256,7 @@ func TestTargetTransportHTTPWithTrustCertificateNoOp(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			tt := newTargetTransport(&http.Client{Timeout: 5 * time.Second}, tc.gzip)
+			tt := newTargetTransport(&http.Client{Timeout: 5 * time.Second}, func() bool { return tc.gzip })
 			target := newTestTarget(t, srv.URL, &domain.ESAuth{Username: "u", Password: "p"}, []domain.KeyValue{
 				{Key: "x-proxy-user", Value: "alice"},
 			}, "")
@@ -248,7 +293,7 @@ func TestTargetTransportConcurrentMixedTLS(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tt := newTargetTransport(&http.Client{Timeout: 5 * time.Second}, false)
+	tt := newTargetTransport(&http.Client{Timeout: 5 * time.Second}, func() bool { return false })
 	const n = 50
 	var wg sync.WaitGroup
 	errs := make(chan error, n)

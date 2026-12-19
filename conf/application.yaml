@@ -1,6 +1,11 @@
 # Secret used to sign session cookies. It is highly recommended to change
 # this value before running cerebro in production (especially with auth
 # enabled): the sample value below is public.
+# `secret` hot-reloads when it is delivered from a file: set
+#   secretFile: /opt/cerebro/conf/session-key   (env: CEREBRO_SECRET_FILE)
+# to read it from a mounted Secret instead. CEREBRO_SECRET, when set, wins over
+# both (env can only change with a restart). Rotating the key invalidates all
+# existing sessions.
 secret: "ki:s:[[@=Ag?QI`W2jMwkY:eqvrJ]JqoJyi2axj3ZvOvOv^/KavOT4ViJSv?6YY4[N"
 basePath: "/"
 data:
@@ -15,12 +20,18 @@ auth:
   settings:
     username: ""
     password: ""
+    # password-file: /opt/cerebro/conf/basic-auth-password  (BASIC_AUTH_PWD_FILE)
+    # read the basic-auth password from a mounted file so it hot-reloads;
+    # BASIC_AUTH_PWD, when set, wins.
     url: ""
     base-dn: ""
     method: "simple"
     user-template: "uid=%s,%s"
     bind-dn: ""
     bind-pw: ""
+    # bind-pw-file: /opt/cerebro/conf/ldap-bind-password  (LDAP_BIND_PWD_FILE)
+    # read the LDAP bind password from a mounted file so it hot-reloads;
+    # LDAP_BIND_PWD, when set, wins.
     group-search:
       base-dn: ""
       user-attr: ""

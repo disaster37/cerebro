@@ -1,4 +1,9 @@
 {{- include "cerebro.validate" . -}}
+{{- /* Credentials are needed when a session key is supplied or auth is on. */ -}}
+{{- $usesSecret := or (ne .Values.config.auth.type "") (ne .Values.secret.sessionKey "") -}}
+{{- /* With a volume-mounted Secret the *File config keys are used instead of
+       env vars, so Secret edits hot-reload instead of rolling the pod. */ -}}
+{{- $mountSecret := and .Values.secret.mountAsVolume $usesSecret -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,15 +19,24 @@ spec:
       {{- include "cerebro.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      # Scoped restart hash over ONLY the restart-required values (basePath,
+      # data.path, auth.type — see cerebro.restartRequiredHash in _helpers.tpl).
+      # `helm upgrade` rolls the pod instantly when exactly these change; edits
+      # to hot-reloadable values (hosts, es.gzip, rest.history.size, secrets)
+      # deliberately do NOT change this hash and propagate via the projected
+      # volume + in-process hot reload instead. Do NOT replace this with a
+      # full-config checksum annotation — that would roll the pod on every
+      # ConfigMap/Secret edit and defeat hot reload.
+      annotations:
+        cerebro.io/restart-required-sha256: {{ include "cerebro.restartRequiredHash" . | quote }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       labels:
         {{- include "cerebro.selectorLabels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.podAnnotations }}
-      annotations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
     spec:
       automountServiceAccountToken: {{ .Values.automountServiceAccountToken }}
       {{- with .Values.imagePullSecrets }}
@@ -48,7 +62,10 @@ spec:
             - name: http
               containerPort: 9000
               protocol: TCP
-          {{- if or (ne .Values.config.auth.type "") .Values.secret.sessionKey }}
+          {{- if and $usesSecret (not $mountSecret) }}
+          # env delivery: editing the Secret changes the pod spec, so the pod
+          # rolls. Use secret.mountAsVolume (default) for hot-reloadable
+          # credentials.
           env:
             - name: CEREBRO_SECRET
               valueFrom:
@@ -102,13 +119,21 @@ spec:
       volumes:
         - name: config
           # Projected volume mounted without subPath: kubelet atomically swaps
-          # the ..data symlink when the ConfigMap changes (eventual propagation,
-          # typically 10-90s). Cerebro hot-reloads `hosts` without a pod restart.
+          # the ..data symlink when the ConfigMap or Secret changes (eventual
+          # propagation, typically 10-90s). Cerebro watches this directory and
+          # hot-reloads every reloadable setting without a pod restart.
+          # NEVER mount these files via a subPath mount — kubelet does not
+          # update them, so hot reload would silently stop working.
           projected:
             defaultMode: 420
             sources:
               - configMap:
                   name: {{ include "cerebro.fullname" . }}
+              {{- if $mountSecret }}
+              # Session key / auth passwords, read through the *File keys.
+              - secret:
+                  name: {{ include "cerebro.secretName" . }}
+              {{- end }}
         - name: data
           {{- if and .Values.persistence.enabled .Values.persistence.existingClaim }}
           persistentVolumeClaim:

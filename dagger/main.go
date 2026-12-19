@@ -9,7 +9,7 @@ import (
 
 // Image and path constants used across pipeline functions.
 const (
-	goImage   = "golang:1.26-bookworm" // disaster37/opensearch/v4 requires go 1.26
+	goImage   = "golang:1.27-bookworm" // disaster37/opensearch/v4 requires go >= 1.26; 1.27 satisfies it
 	nodeImage = "node:22-bookworm"     // was "node:20-bookworm"; Node 20 is EOL and nuxt 4.6 requires Node >=22.22.3
 	esImage   = "docker.elastic.co/elasticsearch/elasticsearch:9.4.3"
 	osImage   = "opensearchproject/opensearch:3.4.0" // same tag the v4 client's CI uses
@@ -35,7 +35,7 @@ func (c *Cerebro) Lint(ctx context.Context, src *dagger.Directory) (string, erro
 	goLint := c.goBase(src).
 		WithEnvVariable("HOME", "/tmp").
 		WithExec([]string{"go", "vet", "./..."}).
-		WithExec([]string{"bash", "-c", "if ! command -v golangci-lint >/dev/null 2>&1 && [ ! -x /tmp/golangci-lint/golangci-lint ]; then curl -fsSL -o /tmp/golangci-lint.tar.gz https://github.com/golangci/golangci-lint/releases/download/v2.12.2/golangci-lint-2.12.2-linux-amd64.tar.gz && echo '8df580d2670fed8fa984aac0507099af8df275e665215f5c7a2ae3943893a553  /tmp/golangci-lint.tar.gz' | sha256sum -c - && mkdir -p /tmp/golangci-lint && tar -xzf /tmp/golangci-lint.tar.gz -C /tmp/golangci-lint --strip-components=1 && rm /tmp/golangci-lint.tar.gz; fi"}).
+		WithExec([]string{"bash", "-c", "if ! command -v golangci-lint >/dev/null 2>&1 && [ ! -x /tmp/golangci-lint/golangci-lint ]; then curl -fsSL -o /tmp/golangci-lint.tar.gz https://github.com/golangci/golangci-lint/releases/download/v2.14.0/golangci-lint-2.14.0-linux-amd64.tar.gz && echo 'ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab  /tmp/golangci-lint.tar.gz' | sha256sum -c - && mkdir -p /tmp/golangci-lint && tar -xzf /tmp/golangci-lint.tar.gz -C /tmp/golangci-lint --strip-components=1 && rm /tmp/golangci-lint.tar.gz; fi"}).
 		WithExec([]string{"bash", "-c", "golangci-lint run || /tmp/golangci-lint/golangci-lint run"})
 
 	npmLint := c.nodeBase(src).
